@@ -1,0 +1,13 @@
+**/.git
+**/.gitignore
+**/.idea
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/TestResults
+**/appsettings.Development.json
+**/*.user
+**/*.suo
+Dockerfile
+.dockerignore
