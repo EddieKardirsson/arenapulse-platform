@@ -13,7 +13,7 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5283";
+    const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5283").replace(/\/+$/, "");
 
     fetch(`${apiUrl}/api/health`)
       .then(async (res) => {
