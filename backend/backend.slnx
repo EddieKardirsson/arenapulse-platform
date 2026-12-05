@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="ArenaPulse.Api/ArenaPulse.Api.csproj" />
+  <Project Path="ArenaPulse.Tests/ArenaPulse.Tests.csproj" />
+</Solution>

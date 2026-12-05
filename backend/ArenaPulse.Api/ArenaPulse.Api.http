@@ -1,0 +1,10 @@
+@ArenaPulseApi_HostAddress = http://localhost:5283
+@ArenaPulseApi_HttpsAddress = https://localhost:7118
+
+GET {{ArenaPulseApi_HostAddress}}
+Accept: application/json
+
+###
+
+GET {{ArenaPulseApi_HttpsAddress}}
+Accept: application/json
