@@ -12,6 +12,7 @@
     </ItemGroup>
 
     <ItemGroup>
+      <Folder Include="Contracts\" />
       <Folder Include="Data\" />
     </ItemGroup>
 
