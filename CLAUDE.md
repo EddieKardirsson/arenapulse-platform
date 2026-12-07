@@ -35,7 +35,7 @@
 - **C# Idioms:** Use file-scoped namespaces, primary constructors where appropriate, pattern matching, and `record` types for immutable request/response DTOs.
 - **Async & Cancellation:** Enforce `async`/`await` end-to-end with `CancellationToken` propagation on all endpoints and EF Core database calls.
 - **Minimal API Structure:** Keep endpoint handlers in `Endpoints/` thin—chain `.WithName(...)` and `.WithTags(...)` for OpenAPI documentation, and delegate business rules and calculations to classes in `Services/`.
-- **Security & Game Integrity:** Use JWT Bearer authentication (`Microsoft.AspNetCore.Authentication.JwtBearer`) and BCrypt password hashing. Validate all `RunResultPayload` submissions server-side (duration, kills, gold, and score bounds) before persisting rewards.
+- **Security & Game Integrity:** Use JWT Bearer authentication (`Microsoft.AspNetCore.Authentication.JwtBearer`) and BCrypt password hashing. Validate all `RunResultPayload` submissions server-side (duration, kills, coins, and score bounds) before persisting rewards.
 - **Testing:** Add xUnit tests in `ArenaPulse.Tests` covering happy paths, edge cases, and invalid payloads whenever adding service or endpoint logic.
 
 ---
