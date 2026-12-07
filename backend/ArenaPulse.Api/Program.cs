@@ -1,6 +1,8 @@
 using ArenaPulse.Api.Common;
 using ArenaPulse.Api.Data;
 using ArenaPulse.Api.Endpoints;
+using ArenaPulse.Api.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -32,6 +34,19 @@ public class Program
             });
         });
 
+        var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
+        jwtOptions.EnsureValid();
+
+        builder.Services.AddSingleton(jwtOptions);
+        builder.Services.AddScoped<AuthService>();
+
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(options =>
+            {
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters = jwtOptions.CreateValidationParameters();
+            });
+
         builder.Services.AddAuthorization();
         builder.Services.AddOpenApi();
 
@@ -46,10 +61,12 @@ public class Program
         SeedDatabaseAsync(app).GetAwaiter().GetResult();
 
         app.UseCors("FrontendPolicy");
+        app.UseAuthentication();
         app.UseAuthorization();
 
         app.MapGet("/", () => "Hello, World! ArenaPulse.Api is running!");
         app.MapHealthEndpoints();
+        app.MapAuthEndpoints();
 
         app.Run();
     }
