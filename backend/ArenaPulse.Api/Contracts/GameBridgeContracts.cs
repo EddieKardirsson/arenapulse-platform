@@ -1,21 +1,12 @@
 namespace ArenaPulse.Api.Contracts;
 
-public record MetaUpgradeLevelsDto(
-    int MaxHpLevel,
-    int MoveSpeedLevel,
-    int DamageLevel,
-    int PickupRadiusLevel,
-    int XpGainLevel
-);
-
 public record InitPayloadDto(
     Guid RunSessionId,
     Guid PlayerId,
     string DisplayName,
-    string EquippedWeaponId,
-    string EquippedCharacterId,
-    IReadOnlyList<string> UnlockedItemIds,
-    MetaUpgradeLevelsDto MetaUpgrades,
+    string EquippedWeaponCode,
+    IReadOnlyList<string> EquippedPerkCodes,
+    IReadOnlyList<string> UnlockedItemCodes,
     int TargetDurationSeconds
 );
 
@@ -24,10 +15,9 @@ public record RunResultPayloadDto(
     bool Survived,
     int DurationSeconds,
     int EnemiesDefeated,
-    int GoldEarned,
-    int XpEarned,
+    int CoinsEarned,
     int Score,
     int FinalLevel,
-    string WeaponUsedId,
+    string WeaponUsedCode,
     DateTimeOffset CompletedAtUtc
 );
