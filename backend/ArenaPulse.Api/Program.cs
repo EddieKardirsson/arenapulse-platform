@@ -39,6 +39,7 @@ public class Program
 
         builder.Services.AddSingleton(jwtOptions);
         builder.Services.AddScoped<AuthService>();
+        builder.Services.AddScoped<PlayerService>();
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -67,6 +68,7 @@ public class Program
         app.MapGet("/", () => "Hello, World! ArenaPulse.Api is running!");
         app.MapHealthEndpoints();
         app.MapAuthEndpoints();
+        app.MapPlayerEndpoints();
 
         app.Run();
     }
