@@ -8,5 +8,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/hub/:path*", "/armory/:path*"],
+  matcher: ["/hub/:path*", "/armory/:path*", "/play/:path*"],
 };

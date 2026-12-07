@@ -37,6 +37,11 @@
     @apply border border-edge text-frost hover:border-arc hover:text-arc;
   }
 
+  /* After the variants above so it overrides their colours and hover. */
+  .btn[aria-disabled="true"] {
+    @apply cursor-not-allowed border border-rail bg-transparent text-haze hover:border-rail hover:bg-transparent hover:text-haze;
+  }
+
   /* One shockwave on load, from the player outward. */
   .arena-pulse {
     opacity: 0;
