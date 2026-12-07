@@ -1,1 +1,64 @@
 @import "tailwindcss";
+
+@theme {
+  --color-void: #15132f;
+  --color-deck: #201d47;
+  --color-rail: #3a3670;
+  --color-edge: #7d78c0;
+  --color-frost: #eeecff;
+  --color-haze: #b5b1da;
+  --color-pulse: #ff5ca8;
+  --color-arc: #5fe1ff;
+  --color-hazard: #ffa28f;
+}
+
+@theme inline {
+  --font-sans: var(--font-barlow), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-chakra), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-arc);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex h-12 cursor-pointer items-center justify-center rounded-sm px-6 font-display text-base font-semibold;
+  }
+
+  .btn-primary {
+    @apply bg-pulse text-void hover:bg-frost disabled:cursor-wait disabled:opacity-70 disabled:hover:bg-pulse;
+  }
+
+  .btn-secondary {
+    @apply border border-edge text-frost hover:border-arc hover:text-arc;
+  }
+
+  /* One shockwave on load, from the player outward. */
+  .arena-pulse {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: arena-pulse 2.2s ease-out 2;
+  }
+}
+
+@keyframes arena-pulse {
+  from {
+    opacity: 0.9;
+    transform: scale(0.08);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arena-pulse {
+    animation: none;
+  }
+}

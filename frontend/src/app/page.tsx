@@ -1,6 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
+import ArenaScope from "@/components/ArenaScope";
+import { useAuth } from "@/context/AuthContext";
+import { API_URL } from "@/lib/auth";
 
 interface HealthResponse {
   status: string;
@@ -9,13 +13,12 @@ interface HealthResponse {
 }
 
 export default function HomePage() {
+  const { user, isLoading } = useAuth();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const apiUrl = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5283").replace(/\/+$/, "");
-
-    fetch(`${apiUrl}/api/health`)
+    fetch(`${API_URL}/api/health`)
       .then(async (res) => {
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -29,28 +32,50 @@ export default function HomePage() {
   }, []);
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center p-8 text-center">
-      <h1 className="text-4xl font-bold tracking-tight">ArenaPulse</h1>
-      <p className="mt-3 max-w-md text-zinc-400">
-        2D top-down arena survival with persistent meta-progression.
-      </p>
+    <main className="mx-auto grid min-h-screen max-w-6xl content-center items-center gap-12 px-6 py-12 lg:grid-cols-2">
+      <div>
+        <h1 className="font-display text-5xl font-bold tracking-tight sm:text-7xl">ArenaPulse</h1>
+        <p className="mt-4 max-w-md text-xl text-haze">
+          2D top-down arena survival with persistent meta-progression.
+        </p>
 
-      <div className="mt-8 rounded-lg border border-zinc-800 bg-zinc-900/60 px-6 py-4 text-sm">
-        {health && (
-          <p className="text-emerald-400">
-            API: <span className="font-semibold">{health.status}</span> · Database:{" "}
-            <span className="font-semibold">{health.database}</span>
-          </p>
-        )}
-        {error && (
-          <p className="text-rose-400">
-            Backend unreachable ({error})
-          </p>
-        )}
-        {!health && !error && (
-          <p className="text-zinc-400">Checking backend &amp; database status...</p>
-        )}
+        <div className="mt-8 flex min-h-12 flex-wrap gap-4">
+          {!isLoading && user && (
+            <Link href="/hub" className="btn btn-primary">
+              Enter the hub
+            </Link>
+          )}
+          {!isLoading && !user && (
+            <>
+              <Link href="/register" className="btn btn-primary">
+                Create account
+              </Link>
+              <Link href="/login" className="btn btn-secondary">
+                Sign in
+              </Link>
+            </>
+          )}
+        </div>
+
+        <div role="status" className="mt-12 border-t border-rail pt-4 text-sm">
+          {health && (
+            <p className="text-arc">
+              API: <span className="font-semibold">{health.status}</span> · Database:{" "}
+              <span className="font-semibold">{health.database}</span>
+            </p>
+          )}
+          {error && (
+            <p className="text-hazard">
+              Backend unreachable ({error})
+            </p>
+          )}
+          {!health && !error && (
+            <p className="text-haze">Checking backend &amp; database status...</p>
+          )}
+        </div>
       </div>
+
+      <ArenaScope className="mx-auto w-full max-w-lg" />
     </main>
   );
 }
