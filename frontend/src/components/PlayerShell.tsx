@@ -9,14 +9,16 @@ const NAV = [
   { href: "/armory", label: "Armory" },
 ] as const;
 
-export default function PlayerShell({ children }: Readonly<{ children: React.ReactNode }>) {
+export default function PlayerShell({ children, wide = false }: Readonly<{ children: React.ReactNode; wide?: boolean }>) {
   const { user, logout } = useAuth();
   const pathname = usePathname();
+  // 1328px leaves room for the 1280px arena plus the page padding.
+  const width = wide ? "max-w-[1328px]" : "max-w-5xl";
 
   return (
     <div className="min-h-screen">
       <header className="border-b border-rail bg-deck">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-8 gap-y-3 px-6 py-3">
+        <div className={`mx-auto flex ${width} flex-wrap items-center gap-x-8 gap-y-3 px-6 py-3`}>
           <span className="font-display text-lg font-bold text-arc">ArenaPulse</span>
           <nav aria-label="Main">
             <ul className="flex gap-6">
@@ -44,7 +46,7 @@ export default function PlayerShell({ children }: Readonly<{ children: React.Rea
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-5xl px-6 py-12">{children}</main>
+      <main className={`mx-auto ${width} px-6 py-12`}>{children}</main>
     </div>
   );
 }

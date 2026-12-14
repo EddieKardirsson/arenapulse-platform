@@ -1,7 +1,8 @@
-import { ArrowLeft, Gamepad2 } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import AuthGuard from "@/components/AuthGuard";
+import UnityGameWrapper from "@/components/game/UnityGameWrapper";
 import PlayerShell from "@/components/PlayerShell";
 
 export const metadata: Metadata = { title: "Arena | ArenaPulse" };
@@ -9,17 +10,15 @@ export const metadata: Metadata = { title: "Arena | ArenaPulse" };
 export default function PlayPage() {
   return (
     <AuthGuard>
-      <PlayerShell>
-        <h1 className="font-display text-3xl font-bold">Arena</h1>
-        <div className="mt-8 flex flex-col items-center rounded-sm border border-dashed border-edge bg-deck px-6 py-16 text-center">
-          <Gamepad2 className="size-12 text-arc" />
-          <p className="mt-4 font-display text-xl font-bold">Arena WebGL client coming in Sprint 3</p>
-          <p className="mt-2 max-w-prose text-haze">Your loadout is saved and will carry into your first run.</p>
-          <Link href="/hub" className="btn btn-secondary mt-8 gap-2">
-            <ArrowLeft className="size-5" />
+      <PlayerShell wide>
+        <div className="mx-auto mb-6 flex max-w-[1280px] items-center justify-between gap-4">
+          <h1 className="font-display text-3xl font-bold">Arena</h1>
+          <Link href="/hub" className="btn btn-secondary h-10 gap-2 px-4">
+            <ArrowLeft aria-hidden="true" className="size-4" />
             Back to hub
           </Link>
         </div>
+        <UnityGameWrapper />
       </PlayerShell>
     </AuthGuard>
   );
