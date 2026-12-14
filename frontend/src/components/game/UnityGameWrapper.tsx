@@ -9,6 +9,9 @@ const UNITY_CONFIG = {
   dataUrl: "/game/Build/Build.data.unityweb",
   frameworkUrl: "/game/Build/Build.framework.js.unityweb",
   codeUrl: "/game/Build/Build.wasm.unityweb",
+  companyName: "ArenaPulse",
+  productName: "ArenaPulse",
+  productVersion: "0.1.0",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
 
