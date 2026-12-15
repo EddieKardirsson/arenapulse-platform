@@ -5,13 +5,13 @@ import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
 
 const UNITY_CONFIG = {
-  loaderUrl: "/game/Build/Build.loader.js",
-  dataUrl: "/game/Build/Build.data.unityweb",
-  frameworkUrl: "/game/Build/Build.framework.js.unityweb",
-  codeUrl: "/game/Build/Build.wasm.unityweb",
+  loaderUrl: "/game/Build/game.loader.js",
+  dataUrl: "/game/Build/game.data.unityweb",
+  frameworkUrl: "/game/Build/game.framework.js.unityweb",
+  codeUrl: "/game/Build/game.wasm.unityweb",
   companyName: "ArenaPulse",
   productName: "ArenaPulse",
-  productVersion: "0.1.0",
+  productVersion: "0.1.1",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
 
