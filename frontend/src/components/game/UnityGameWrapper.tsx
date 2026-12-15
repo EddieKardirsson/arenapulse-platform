@@ -1,8 +1,11 @@
 "use client";
 
 import { Maximize } from "lucide-react";
-import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
+import { ApiError, authFetch } from "@/lib/auth";
+import { getArmory, getProfile } from "@/lib/playerApi";
+import type { InitPayload } from "@/types/game-bridge";
 
 const UNITY_CONFIG = {
   loaderUrl: "/game/Build/game.loader.js",
@@ -14,6 +17,10 @@ const UNITY_CONFIG = {
   productVersion: "0.1.1",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
+
+// Dispatched on `window` by ArenaPulseBridge.jslib once GameBridge.Start() has run.
+const UNITY_READY_EVENT = "arenapulse:unity-ready";
+const TARGET_DURATION_SECONDS = 180;
 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", " "]);
 
@@ -38,12 +45,58 @@ async function quitOrphanedInstance(instance: UnityInstance) {
   }
 }
 
+type InitState =
+  | { kind: "idle" }
+  | { kind: "syncing" }
+  | { kind: "ready"; payload: InitPayload }
+  | { kind: "failed" };
+
+// `POST /api/runs/start` lands in EX-22 and answers `{ runSessionId }`. Until then the
+// route is missing (404/405), so a client-side id keeps the loadout handshake testable.
+async function resolveRunSessionId(signal: AbortSignal): Promise<string> {
+  const response = await authFetch("/api/runs/start", { method: "POST", signal });
+  if (response.status === 404 || response.status === 405) return crypto.randomUUID();
+  if (!response.ok) throw new ApiError("Couldn't start a run session.", response.status);
+
+  const body = (await response.json().catch(() => null)) as { runSessionId?: unknown } | null;
+  if (typeof body?.runSessionId !== "string") throw new ApiError("Unexpected run session response.", response.status);
+  return body.runSessionId;
+}
+
+async function buildInitPayload(signal: AbortSignal): Promise<InitPayload> {
+  const [profile, armory, runSessionId] = await Promise.all([
+    getProfile(signal),
+    getArmory(signal),
+    resolveRunSessionId(signal),
+  ]);
+
+  return {
+    runSessionId,
+    playerId: profile.userId,
+    displayName: profile.username,
+    equippedWeaponCode: profile.equippedWeaponCode,
+    equippedPerkCodes: profile.equippedPerkCodes,
+    unlockedItemCodes: armory.items.filter((item) => item.isUnlocked).map((item) => item.code),
+    targetDurationSeconds: TARGET_DURATION_SECONDS,
+  };
+}
+
 export default function UnityGameWrapper() {
   // No unload() on unmount: <Unity> already quits a running instance itself.
-  const { unityProvider, isLoaded, loadingProgression, initialisationError, requestFullscreen } =
-    useUnityContext(UNITY_CONFIG);
+  const {
+    unityProvider,
+    isLoaded,
+    loadingProgression,
+    initialisationError,
+    requestFullscreen,
+    sendMessage,
+    UNSAFE__unityInstance: unityInstance,
+  } = useUnityContext(UNITY_CONFIG);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isMountedRef = useRef(false);
+  const inFlightRef = useRef<AbortController | null>(null);
+  const sentPayloadRef = useRef<InitPayload | null>(null);
+  const [initState, setInitState] = useState<InitState>({ kind: "idle" });
 
   // <Unity> cannot quit an instance that does not exist yet, so catch it on arrival.
   const provider = useMemo(
@@ -64,11 +117,58 @@ export default function UnityGameWrapper() {
     };
   }, []);
 
+  // Fetches the player's loadout and hands it to Unity. Safe to call again for a new run
+  // (EX-21 does so on `arenapulse:run-restarted`); calls during an in-flight fetch are ignored.
+  const initializeUnityRun = useCallback(async () => {
+    if (inFlightRef.current) return;
+    const controller = new AbortController();
+    inFlightRef.current = controller;
+    setInitState({ kind: "syncing" });
+
+    try {
+      const payload = await buildInitPayload(controller.signal);
+      if (!controller.signal.aborted) setInitState({ kind: "ready", payload });
+    } catch {
+      if (!controller.signal.aborted) setInitState({ kind: "failed" });
+    } finally {
+      if (inFlightRef.current === controller) inFlightRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const onUnityReady = () => void initializeUnityRun();
+    window.addEventListener(UNITY_READY_EVENT, onUnityReady);
+    return () => {
+      window.removeEventListener(UNITY_READY_EVENT, onUnityReady);
+      inFlightRef.current?.abort();
+      inFlightRef.current = null;
+    };
+  }, [initializeUnityRun]);
+
+  // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
+  // there, so a fetched payload waits here for the instance.
+  useEffect(() => {
+    if (initState.kind !== "ready" || !unityInstance) return;
+    if (sentPayloadRef.current === initState.payload) return;
+    sentPayloadRef.current = initState.payload;
+
+    if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] InitializeRun", initState.payload);
+    sendMessage("GameBridge", "InitializeRun", JSON.stringify(initState.payload));
+  }, [initState, unityInstance, sendMessage]);
+
   useEffect(() => {
     if (isLoaded) canvasRef.current?.focus({ preventScroll: true });
   }, [isLoaded]);
 
   const percent = Math.round(loadingProgression * 100);
+  const loadoutStatus =
+    initState.kind === "failed"
+      ? "Couldn't sync your loadout. Playing with default gear."
+      : initState.kind === "syncing" || (initState.kind === "ready" && !unityInstance)
+        ? "Syncing loadout…"
+        : initState.kind === "ready"
+          ? "Loadout synced."
+          : null;
 
   function focusCanvas() {
     canvasRef.current?.focus({ preventScroll: true });
@@ -131,7 +231,9 @@ export default function UnityGameWrapper() {
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-4">
-        <p className="text-sm text-haze">Click the arena to give it keyboard focus.</p>
+        <p role="status" className={`text-sm ${initState.kind === "failed" ? "text-hazard" : "text-haze"}`}>
+          {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
+        </p>
         <button
           type="button"
           onClick={() => requestFullscreen(true)}
