@@ -3,6 +3,7 @@
 import { Maximize, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
+import RunSummaryOverlay from "@/components/game/RunSummaryOverlay";
 import { useAuth } from "@/context/AuthContext";
 import { ApiError, authFetch } from "@/lib/auth";
 import { getArmory, getProfile } from "@/lib/playerApi";
@@ -23,7 +24,7 @@ const UNITY_CONFIG = {
   codeUrl: "/game/Build/game.wasm.unityweb",
   companyName: "ArenaPulse",
   productName: "ArenaPulse",
-  productVersion: "0.1.2",
+  productVersion: "0.1.3",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
 
@@ -64,7 +65,7 @@ type InitState =
   | { kind: "synced" }
   | { kind: "failed"; canRetry: boolean };
 
-// The latest run's result, for the post-run overlay (EX-93).
+// The latest run's result, shown by the post-run overlay.
 type LastRun = { payload: RunResultPayload } & (SubmitOutcome | { status: "saving" });
 
 // `POST /api/runs/start` lands in EX-22 and answers `{ runSessionId }`. Until then the
@@ -104,7 +105,6 @@ export default function UnityGameWrapper() {
     isLoaded,
     loadingProgression,
     initialisationError,
-    requestFullscreen,
     sendMessage,
     UNSAFE__unityInstance: unityInstance,
   } = useUnityContext(UNITY_CONFIG);
@@ -123,6 +123,12 @@ export default function UnityGameWrapper() {
   const [unsavedCount, setUnsavedCount] = useState(0);
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasBadResult, setHasBadResult] = useState(false);
+  // Set only by a run that finishes on this visit, so resubmitted old results stay quiet.
+  const [summaryRunId, setSummaryRunId] = useState<string | null>(null);
+  const [startState, setStartState] = useState<"idle" | "starting" | "failed">("idle");
+  const frameRef = useRef<HTMLDivElement>(null);
+  const isStartingRef = useRef(false);
+  const wasSummaryOpenRef = useRef(false);
 
   // <Unity> cannot quit an instance that does not exist yet, so catch it on arrival.
   const provider = useMemo(
@@ -148,7 +154,7 @@ export default function UnityGameWrapper() {
   // an older run session id can never arrive after a newer one.
   const initializeUnityRun = useCallback(async ({ isRestart = false } = {}) => {
     const lifetime = lifetimeRef.current?.signal;
-    if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return;
+    if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return false;
     inFlightCountRef.current += 1;
     const requestNumber = ++latestRequestRef.current;
     setInitState({ kind: "syncing" });
@@ -166,9 +172,12 @@ export default function UnityGameWrapper() {
       if (requestNumber !== latestRequestRef.current) return;
       // Retrying a first sync would restart a run already in play, so only restarts offer it.
       setInitState(payload ? { kind: "synced" } : { kind: "failed", canRetry: isRestart });
+      // A new run is on its way to Unity, so the finished one's summary can go.
+      if (payload && isRestart) setSummaryRunId(null);
     })();
     deliveryRef.current = delivery;
     await delivery;
+    return (await request) !== null;
   }, []);
 
   // Posts a cached result and reflects the outcome. An older retried run never replaces a newer one.
@@ -187,7 +196,11 @@ export default function UnityGameWrapper() {
     const lifetime = new AbortController();
     lifetimeRef.current = lifetime;
     const onUnityReady = () => void initializeUnityRun();
-    const onRunRestarted = () => void initializeUnityRun({ isRestart: true });
+    const onRunRestarted = () => {
+      // Unity is already playing the new run.
+      setSummaryRunId(null);
+      void initializeUnityRun({ isRestart: true });
+    };
     window.addEventListener(UNITY_READY_EVENT, onUnityReady);
     window.addEventListener(RUN_RESTARTED_EVENT, onRunRestarted);
     return () => {
@@ -215,6 +228,8 @@ export default function UnityGameWrapper() {
       const run = { userId, payload };
       cachePendingRun(run);
       setLastRun({ payload, status: "saving" });
+      setSummaryRunId(payload.runSessionId);
+      setStartState("idle");
       void submitRun(run);
     };
 
@@ -242,6 +257,29 @@ export default function UnityGameWrapper() {
     await Promise.all(readPendingRuns(userId).map(submitRun));
     setIsRetrying(false);
   }
+
+  // The overlay stays up until the new session id arrives: Unity resets as soon as it gets it.
+  async function playAgain() {
+    if (isStartingRef.current) return;
+    isStartingRef.current = true;
+    setStartState("starting");
+    const started = await initializeUnityRun({ isRestart: true });
+    isStartingRef.current = false;
+    setStartState(started ? "idle" : "failed");
+  }
+
+  function enterFullscreen() {
+    // The frame rather than the canvas, so the post-run overlay is visible in fullscreen too.
+    void frameRef.current?.requestFullscreen?.().then(focusCanvas, () => undefined);
+  }
+
+  const summary = lastRun && lastRun.payload.runSessionId === summaryRunId ? lastRun : null;
+  const isSummaryOpen = summary !== null;
+
+  useEffect(() => {
+    if (wasSummaryOpenRef.current && !isSummaryOpen) canvasRef.current?.focus({ preventScroll: true });
+    wasSummaryOpenRef.current = isSummaryOpen;
+  }, [isSummaryOpen]);
 
   useEffect(() => {
     if (isLoaded) canvasRef.current?.focus({ preventScroll: true });
@@ -278,11 +316,12 @@ export default function UnityGameWrapper() {
   return (
     <div className="mx-auto w-full max-w-[1280px]">
       <div
+        ref={frameRef}
         role="group"
         aria-label="ArenaPulse game"
         onClick={focusCanvas}
         onKeyDown={preventPageScroll}
-        className="relative aspect-video w-full overflow-hidden rounded-lg border border-arc/40 bg-slate-900 shadow-[0_0_32px_-8px_var(--color-arc)] focus-within:border-arc"
+        className="relative aspect-video w-full overflow-hidden rounded-lg border border-arc/40 bg-slate-900 shadow-[0_0_32px_-8px_var(--color-arc)] focus-within:border-arc [&:fullscreen]:aspect-auto [&:fullscreen]:max-w-none [&:fullscreen]:rounded-none [&:fullscreen]:border-0"
       >
         <Unity ref={canvasRef} unityProvider={provider} tabIndex={0} className="block h-full w-full" />
 
@@ -325,6 +364,17 @@ export default function UnityGameWrapper() {
             )}
           </div>
         )}
+
+        {summary && (
+          <RunSummaryOverlay
+            result={summary.payload}
+            submission={isRetrying && summary.status !== "saved" ? { status: "saving" } : summary}
+            startState={startState}
+            onPlayAgain={() => void playAgain()}
+            onRetrySync={() => void retryPendingRuns()}
+            onDismiss={() => setSummaryRunId(null)}
+          />
+        )}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
@@ -352,7 +402,7 @@ export default function UnityGameWrapper() {
         )}
         <button
           type="button"
-          onClick={() => requestFullscreen(true)}
+          onClick={enterFullscreen}
           disabled={!isLoaded}
           className="btn btn-secondary h-10 shrink-0 gap-2 px-4 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-edge disabled:hover:text-frost"
         >

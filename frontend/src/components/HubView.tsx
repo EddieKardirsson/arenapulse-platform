@@ -3,6 +3,7 @@
 import { Coins, Crosshair, Play, Repeat, Skull, Swords, Timer, Zap } from "lucide-react";
 import Link from "next/link";
 import { ResourceStatus, useApiResource } from "@/components/ApiResource";
+import { formatSurvival } from "@/lib/format";
 import { getArmory, getProfile, MAX_EQUIPPED_PERKS } from "@/lib/playerApi";
 
 // The profile only carries item codes; the armory supplies their display names.
@@ -10,12 +11,6 @@ async function loadHub(signal: AbortSignal) {
   const [profile, armory] = await Promise.all([getProfile(signal), getArmory(signal)]);
   const names = new Map(armory.items.map((item) => [item.code, item.name]));
   return { profile, names };
-}
-
-function formatSurvival(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 export default function HubView() {
