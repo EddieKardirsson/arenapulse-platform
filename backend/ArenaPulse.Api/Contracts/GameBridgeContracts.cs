@@ -21,3 +21,12 @@ public record RunResultPayloadDto(
     string WeaponUsedCode,
     DateTimeOffset CompletedAtUtc
 );
+
+public record RunStartResponse(Guid RunSessionId);
+
+public record RunCompleteResponse(
+    Guid RunId,
+    int CoinsAwarded,
+    int NewCoinBalance,
+    bool IsNewBestScore
+);

@@ -19,3 +19,11 @@ export interface RunResultPayload {
   weaponUsedCode: string;
   completedAtUtc: string;
 }
+
+/** Response of `POST /api/runs/complete`. */
+export interface RunCompleteResponse {
+  runId: string;
+  coinsAwarded: number;
+  newCoinBalance: number;
+  isNewBestScore?: boolean;
+}
