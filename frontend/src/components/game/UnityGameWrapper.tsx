@@ -1,11 +1,20 @@
 "use client";
 
-import { Maximize } from "lucide-react";
+import { Maximize, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
+import { useAuth } from "@/context/AuthContext";
 import { ApiError, authFetch } from "@/lib/auth";
 import { getArmory, getProfile } from "@/lib/playerApi";
-import type { InitPayload } from "@/types/game-bridge";
+import {
+  cachePendingRun,
+  parseRunResult,
+  readPendingRuns,
+  submitPendingRun,
+  type PendingRun,
+  type SubmitOutcome,
+} from "@/lib/runApi";
+import type { InitPayload, RunResultPayload } from "@/types/game-bridge";
 
 const UNITY_CONFIG = {
   loaderUrl: "/game/Build/game.loader.js",
@@ -20,7 +29,11 @@ const UNITY_CONFIG = {
 
 // Dispatched on `window` by ArenaPulseBridge.jslib once GameBridge.Start() has run.
 const UNITY_READY_EVENT = "arenapulse:unity-ready";
+// Sent after Unity's Play Again, and when a run ends there.
+const RUN_RESTARTED_EVENT = "arenapulse:run-restarted";
+const RUN_COMPLETED_EVENT = "arenapulse:run-completed";
 const TARGET_DURATION_SECONDS = 180;
+const INIT_TIMEOUT_MS = 60_000;
 
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", " "]);
 
@@ -48,8 +61,11 @@ async function quitOrphanedInstance(instance: UnityInstance) {
 type InitState =
   | { kind: "idle" }
   | { kind: "syncing" }
-  | { kind: "ready"; payload: InitPayload }
-  | { kind: "failed" };
+  | { kind: "synced" }
+  | { kind: "failed"; canRetry: boolean };
+
+// The latest run's result, for the post-run overlay (EX-93).
+type LastRun = { payload: RunResultPayload } & (SubmitOutcome | { status: "saving" });
 
 // `POST /api/runs/start` lands in EX-22 and answers `{ runSessionId }`. Until then the
 // route is missing (404/405), so a client-side id keeps the loadout handshake testable.
@@ -94,9 +110,19 @@ export default function UnityGameWrapper() {
   } = useUnityContext(UNITY_CONFIG);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isMountedRef = useRef(false);
-  const inFlightRef = useRef<AbortController | null>(null);
-  const sentPayloadRef = useRef<InitPayload | null>(null);
+  const { user } = useAuth();
+  const userId = user?.userId;
+  const lifetimeRef = useRef<AbortController | null>(null);
+  const deliveryRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightCountRef = useRef(0);
+  const latestRequestRef = useRef(0);
+  const sentPayloadsRef = useRef(new WeakSet<InitPayload>());
   const [initState, setInitState] = useState<InitState>({ kind: "idle" });
+  const [outbox, setOutbox] = useState<InitPayload[]>([]);
+  const [lastRun, setLastRun] = useState<LastRun | null>(null);
+  const [unsavedCount, setUnsavedCount] = useState(0);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [hasBadResult, setHasBadResult] = useState(false);
 
   // <Unity> cannot quit an instance that does not exist yet, so catch it on arrival.
   const provider = useMemo(
@@ -117,44 +143,105 @@ export default function UnityGameWrapper() {
     };
   }, []);
 
-  // Fetches the player's loadout and hands it to Unity. Safe to call again for a new run
-  // (EX-21 does so on `arenapulse:run-restarted`); calls during an in-flight fetch are ignored.
-  const initializeUnityRun = useCallback(async () => {
-    if (inFlightRef.current) return;
-    const controller = new AbortController();
-    inFlightRef.current = controller;
+  // Fetches the player's loadout for Unity. Every restart needs its own answer, so only a repeated
+  // `unity-ready` is ignored. Requests may overlap, but their payloads are queued in call order:
+  // an older run session id can never arrive after a newer one.
+  const initializeUnityRun = useCallback(async ({ isRestart = false } = {}) => {
+    const lifetime = lifetimeRef.current?.signal;
+    if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return;
+    inFlightCountRef.current += 1;
+    const requestNumber = ++latestRequestRef.current;
     setInitState({ kind: "syncing" });
 
-    try {
-      const payload = await buildInitPayload(controller.signal);
-      if (!controller.signal.aborted) setInitState({ kind: "ready", payload });
-    } catch {
-      if (!controller.signal.aborted) setInitState({ kind: "failed" });
-    } finally {
-      if (inFlightRef.current === controller) inFlightRef.current = null;
-    }
+    const request = buildInitPayload(AbortSignal.any([lifetime, AbortSignal.timeout(INIT_TIMEOUT_MS)])).catch(
+      () => null,
+    );
+    const earlier = deliveryRef.current;
+    const delivery = (async () => {
+      await earlier;
+      const payload = await request;
+      if (lifetime.aborted) return;
+      inFlightCountRef.current -= 1;
+      if (payload) setOutbox((queued) => [...queued, payload]);
+      if (requestNumber !== latestRequestRef.current) return;
+      // Retrying a first sync would restart a run already in play, so only restarts offer it.
+      setInitState(payload ? { kind: "synced" } : { kind: "failed", canRetry: isRestart });
+    })();
+    deliveryRef.current = delivery;
+    await delivery;
+  }, []);
+
+  // Posts a cached result and reflects the outcome. An older retried run never replaces a newer one.
+  const submitRun = useCallback(async (run: PendingRun) => {
+    const outcome = await submitPendingRun(run);
+    if (!isMountedRef.current) return;
+    setUnsavedCount(readPendingRuns(run.userId).length);
+    setLastRun((current) =>
+      !current || current.payload.runSessionId === run.payload.runSessionId
+        ? { payload: run.payload, ...outcome }
+        : current,
+    );
   }, []);
 
   useEffect(() => {
+    const lifetime = new AbortController();
+    lifetimeRef.current = lifetime;
     const onUnityReady = () => void initializeUnityRun();
+    const onRunRestarted = () => void initializeUnityRun({ isRestart: true });
     window.addEventListener(UNITY_READY_EVENT, onUnityReady);
+    window.addEventListener(RUN_RESTARTED_EVENT, onRunRestarted);
     return () => {
       window.removeEventListener(UNITY_READY_EVENT, onUnityReady);
-      inFlightRef.current?.abort();
-      inFlightRef.current = null;
+      window.removeEventListener(RUN_RESTARTED_EVENT, onRunRestarted);
+      lifetime.abort();
+      lifetimeRef.current = null;
+      deliveryRef.current = Promise.resolve();
+      inFlightCountRef.current = 0;
     };
   }, [initializeUnityRun]);
 
-  // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
-  // there, so a fetched payload waits here for the instance.
   useEffect(() => {
-    if (initState.kind !== "ready" || !unityInstance) return;
-    if (sentPayloadRef.current === initState.payload) return;
-    sentPayloadRef.current = initState.payload;
+    if (!userId) return;
+    const onRunCompleted = (event: Event) => {
+      const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+      const payload = parseRunResult(detail);
+      setHasBadResult(!payload);
+      if (!payload) {
+        console.error("[ArenaPulse] Malformed run result", detail);
+        return;
+      }
+      if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] RunResult", payload);
 
-    if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] InitializeRun", initState.payload);
-    sendMessage("GameBridge", "InitializeRun", JSON.stringify(initState.payload));
-  }, [initState, unityInstance, sendMessage]);
+      const run = { userId, payload };
+      cachePendingRun(run);
+      setLastRun({ payload, status: "saving" });
+      void submitRun(run);
+    };
+
+    window.addEventListener(RUN_COMPLETED_EVENT, onRunCompleted);
+    // Results left over from an interrupted visit.
+    readPendingRuns(userId).forEach((run) => void submitRun(run));
+    return () => window.removeEventListener(RUN_COMPLETED_EVENT, onRunCompleted);
+  }, [userId, submitRun]);
+
+  // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
+  // there, so fetched payloads wait here for the instance.
+  useEffect(() => {
+    if (!unityInstance) return;
+    for (const payload of outbox) {
+      if (sentPayloadsRef.current.has(payload)) continue;
+      sentPayloadsRef.current.add(payload);
+      if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] InitializeRun", payload);
+      sendMessage("GameBridge", "InitializeRun", JSON.stringify(payload));
+    }
+  }, [outbox, unityInstance, sendMessage]);
+
+  async function retryPendingRuns() {
+    if (!userId) return;
+    setIsRetrying(true);
+    await Promise.all(readPendingRuns(userId).map(submitRun));
+    setIsRetrying(false);
+  }
 
   useEffect(() => {
     if (isLoaded) canvasRef.current?.focus({ preventScroll: true });
@@ -164,11 +251,21 @@ export default function UnityGameWrapper() {
   const loadoutStatus =
     initState.kind === "failed"
       ? "Couldn't sync your loadout. Playing with default gear."
-      : initState.kind === "syncing" || (initState.kind === "ready" && !unityInstance)
+      : initState.kind === "syncing" || (initState.kind === "synced" && !unityInstance)
         ? "Syncing loadout…"
-        : initState.kind === "ready"
+        : initState.kind === "synced"
           ? "Loadout synced."
           : null;
+
+  let runStatus: string | null = null;
+  if (hasBadResult) runStatus = "Couldn't read the last run's result, so it wasn't saved.";
+  else if (isRetrying || lastRun?.status === "saving") runStatus = "Saving run…";
+  else if (unsavedCount > 0) runStatus = unsavedCount === 1 ? "1 run not saved yet." : `${unsavedCount} runs not saved yet.`;
+  else if (lastRun?.status === "rejected") runStatus = "The server rejected that run's result.";
+  else if (lastRun?.status === "saved") {
+    runStatus = lastRun.reward ? `Run saved. +${lastRun.reward.coinsAwarded} coins.` : "Run saved.";
+  }
+  const hasRunProblem = hasBadResult || unsavedCount > 0 || lastRun?.status === "rejected";
 
   function focusCanvas() {
     canvasRef.current?.focus({ preventScroll: true });
@@ -230,10 +327,29 @@ export default function UnityGameWrapper() {
         )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-4">
-        <p role="status" className={`text-sm ${initState.kind === "failed" ? "text-hazard" : "text-haze"}`}>
-          {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
-        </p>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
+        <div role="status" className="min-w-0 flex-1 text-sm">
+          <p className={initState.kind === "failed" ? "text-hazard" : "text-haze"}>
+            {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
+          </p>
+          {runStatus && <p className={hasRunProblem ? "text-hazard" : "text-haze"}>{runStatus}</p>}
+        </div>
+        {initState.kind === "failed" && initState.canRetry && (
+          <button
+            type="button"
+            onClick={() => void initializeUnityRun({ isRestart: true })}
+            className="btn btn-secondary h-10 shrink-0 gap-2 px-4"
+          >
+            <RotateCw aria-hidden="true" className="size-4" />
+            Retry sync
+          </button>
+        )}
+        {unsavedCount > 0 && !isRetrying && (
+          <button type="button" onClick={() => void retryPendingRuns()} className="btn btn-secondary h-10 shrink-0 gap-2 px-4">
+            <RotateCw aria-hidden="true" className="size-4" />
+            Retry save
+          </button>
+        )}
         <button
           type="button"
           onClick={() => requestFullscreen(true)}
