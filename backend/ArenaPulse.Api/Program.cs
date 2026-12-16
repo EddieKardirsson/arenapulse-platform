@@ -40,6 +40,7 @@ public class Program
         builder.Services.AddSingleton(jwtOptions);
         builder.Services.AddScoped<AuthService>();
         builder.Services.AddScoped<PlayerService>();
+        builder.Services.AddScoped<IRunService, RunService>();
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -69,6 +70,7 @@ public class Program
         app.MapHealthEndpoints();
         app.MapAuthEndpoints();
         app.MapPlayerEndpoints();
+        app.MapRunEndpoints();
 
         app.Run();
     }
