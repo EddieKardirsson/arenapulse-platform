@@ -14,7 +14,7 @@ const UNITY_CONFIG = {
   codeUrl: "/game/Build/game.wasm.unityweb",
   companyName: "ArenaPulse",
   productName: "ArenaPulse",
-  productVersion: "0.1.1",
+  productVersion: "0.1.2",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
 
