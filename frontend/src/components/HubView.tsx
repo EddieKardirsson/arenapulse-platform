@@ -3,7 +3,9 @@
 import { Coins, Crosshair, Play, Repeat, Skull, Swords, Timer, Zap } from "lucide-react";
 import Link from "next/link";
 import { ResourceStatus, useApiResource } from "@/components/ApiResource";
+import LeaderboardTable from "@/components/LeaderboardTable";
 import { formatSurvival } from "@/lib/format";
+import { getLeaderboard } from "@/lib/leaderboardApi";
 import { getArmory, getProfile, MAX_EQUIPPED_PERKS } from "@/lib/playerApi";
 
 // The profile only carries item codes; the armory supplies their display names.
@@ -13,6 +15,8 @@ async function loadHub(signal: AbortSignal) {
   return { profile, names };
 }
 
+const loadTopFive = (signal: AbortSignal) => getLeaderboard(5, signal);
+
 export default function HubView() {
   const { data, error, retry } = useApiResource(loadHub);
 
@@ -20,7 +24,35 @@ export default function HubView() {
     <>
       <h1 className="font-display text-3xl font-bold">Hub</h1>
       {data ? <HubContent {...data} /> : <ResourceStatus error={error} onRetry={retry} label="Loading your profile…" />}
+      <TopFive />
     </>
+  );
+}
+
+// Loads on its own, so a leaderboard failure never blocks the rest of the hub.
+function TopFive() {
+  const { data, error, retry } = useApiResource(loadTopFive);
+
+  return (
+    <section aria-labelledby="top-five-heading" className="mt-6 rounded-sm border border-rail bg-deck p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="top-five-heading" className="font-display text-xl font-bold">
+          Global Top 5
+        </h2>
+        <Link href="/leaderboard" className="font-semibold text-arc hover:underline">
+          View Full Leaderboard →
+        </Link>
+      </div>
+      {!data && <ResourceStatus error={error} onRetry={retry} label="Loading the top runs…" />}
+      {data && data.entries.length === 0 && (
+        <p className="mt-4 text-haze">No validated runs recorded yet — enter the Arena to claim #1!</p>
+      )}
+      {data && data.entries.length > 0 && (
+        <div className="mt-4">
+          <LeaderboardTable entries={data.entries} caption="Global top 5 runs" compact />
+        </div>
+      )}
+    </section>
   );
 }
 

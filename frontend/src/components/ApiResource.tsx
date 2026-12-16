@@ -8,15 +8,20 @@ export function useApiResource<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [settledAttempt, setSettledAttempt] = useState(-1);
 
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).then(
       (value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (controller.signal.aborted) return;
+        setData(value);
+        setSettledAttempt(attempt);
       },
       (cause: unknown) => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Something went wrong.");
+        if (controller.signal.aborted) return;
+        setError(cause instanceof Error ? cause.message : "Something went wrong.");
+        setSettledAttempt(attempt);
       },
     );
     return () => controller.abort();
@@ -27,7 +32,7 @@ export function useApiResource<T>(load: (signal: AbortSignal) => Promise<T>) {
     setAttempt((value) => value + 1);
   }, []);
 
-  return { data, setData, error, retry };
+  return { data, setData, error, isLoading: settledAttempt !== attempt, retry };
 }
 
 /** Placeholder shown until the first load succeeds. */

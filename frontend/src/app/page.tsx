@@ -57,6 +57,12 @@ export default function HomePage() {
           )}
         </div>
 
+        <p className="mt-4">
+          <Link href="/leaderboard" className="font-semibold text-arc underline">
+            View the leaderboard
+          </Link>
+        </p>
+
         <div role="status" className="mt-12 border-t border-rail pt-4 text-sm">
           {health && (
             <p className="text-arc">

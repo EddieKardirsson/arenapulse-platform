@@ -7,13 +7,16 @@ import { useAuth } from "@/context/AuthContext";
 const NAV = [
   { href: "/hub", label: "Hub" },
   { href: "/armory", label: "Armory" },
+  { href: "/leaderboard", label: "Leaderboard", isPublic: true },
 ] as const;
 
 export default function PlayerShell({ children, wide = false }: Readonly<{ children: React.ReactNode; wide?: boolean }>) {
-  const { user, logout } = useAuth();
+  const { user, isLoading, logout } = useAuth();
   const pathname = usePathname();
   // 1328px leaves room for the 1280px arena plus the page padding.
   const width = wide ? "max-w-[1328px]" : "max-w-5xl";
+  // Signed-out visitors only get the public pages, so the guarded links are left out.
+  const links = NAV.filter((item) => user || "isPublic" in item);
 
   return (
     <div className="min-h-screen">
@@ -22,7 +25,7 @@ export default function PlayerShell({ children, wide = false }: Readonly<{ child
           <span className="font-display text-lg font-bold text-arc">ArenaPulse</span>
           <nav aria-label="Main">
             <ul className="flex gap-6">
-              {NAV.map((item) => (
+              {links.map((item) => (
                 <li key={item.href}>
                   <Link
                     href={item.href}
@@ -36,13 +39,27 @@ export default function PlayerShell({ children, wide = false }: Readonly<{ child
             </ul>
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-4">
-            <p className="min-w-0 truncate">
-              <span className="sr-only">Signed in as </span>
-              <span className="font-semibold">{user?.username}</span>
-            </p>
-            <button type="button" onClick={logout} className="btn btn-secondary h-10 shrink-0 px-4">
-              Sign out
-            </button>
+            {user && (
+              <>
+                <p className="min-w-0 truncate">
+                  <span className="sr-only">Signed in as </span>
+                  <span className="font-semibold">{user.username}</span>
+                </p>
+                <button type="button" onClick={logout} className="btn btn-secondary h-10 shrink-0 px-4">
+                  Sign out
+                </button>
+              </>
+            )}
+            {!user && !isLoading && (
+              <>
+                <Link href="/login" className="btn btn-secondary h-10 shrink-0 px-4">
+                  Sign in
+                </Link>
+                <Link href="/register" className="btn btn-primary h-10 shrink-0 px-4">
+                  Create account
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </header>
