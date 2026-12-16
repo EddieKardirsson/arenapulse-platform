@@ -41,6 +41,7 @@ public class Program
         builder.Services.AddScoped<AuthService>();
         builder.Services.AddScoped<PlayerService>();
         builder.Services.AddScoped<IRunService, RunService>();
+        builder.Services.AddScoped<LeaderboardService>();
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>

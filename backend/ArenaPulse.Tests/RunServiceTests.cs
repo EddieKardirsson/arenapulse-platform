@@ -5,6 +5,7 @@ using ArenaPulse.Api.Data.Entities;
 using ArenaPulse.Api.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace ArenaPulse.Tests;
 
@@ -270,6 +271,26 @@ public sealed class RunServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Complete_LosingTheRace_ReturnsConflictAndRollsBack()
+    {
+        var id = await StartAsync();
+        var options = new DbContextOptionsBuilder<ArenaPulseDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(new CompleteRunOnTransactionStart(id))
+            .Options;
+        await using var db = new ArenaPulseDbContext(options);
+
+        var result = await new RunService(db).CompleteRunAsync(_userId, Payload(id), CancellationToken.None);
+
+        Assert.Equal(RunStatus.AlreadyCompleted, result.Status);
+        var profile = await ProfileAsync();
+        Assert.Equal(0, profile.CoinBalance);
+        Assert.Equal(0, profile.TotalRuns);
+        Assert.Equal(0, profile.TotalKills);
+        Assert.Equal(0, profile.BestSurvivalSeconds);
+    }
+
+    [Fact]
     public async Task Complete_WithUnlockedWeapon_IsAccepted()
     {
         await _db.PlayerProfiles.ExecuteUpdateAsync(s => s.SetProperty(p => p.CoinBalance, 250));
@@ -280,5 +301,25 @@ public sealed class RunServiceTests : IAsyncLifetime
 
         Assert.Equal(RunStatus.Success, result.Status);
         Assert.Equal(95, result.Value!.NewCoinBalance);
+    }
+
+    /// <summary>
+    /// Stands in for a parallel request that completes the run after the early
+    /// "already completed" check has passed.
+    /// </summary>
+    private sealed class CompleteRunOnTransactionStart(Guid runId) : DbTransactionInterceptor
+    {
+        public override async ValueTask<System.Data.Common.DbTransaction> TransactionStartedAsync(
+            System.Data.Common.DbConnection connection,
+            TransactionEndEventData eventData,
+            System.Data.Common.DbTransaction result,
+            CancellationToken cancellationToken = default)
+        {
+            var context = eventData.Context!;
+            await context.Set<GameRun>()
+                .Where(r => r.Id == runId)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.CompletedAt, DateTime.UtcNow), cancellationToken);
+            return result;
+        }
     }
 }

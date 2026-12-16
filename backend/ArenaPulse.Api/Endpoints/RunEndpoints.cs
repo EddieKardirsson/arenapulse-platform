@@ -44,6 +44,14 @@ public static class RunEndpoints
         .Produces(StatusCodes.Status401Unauthorized)
         .ProducesProblem(StatusCodes.Status409Conflict);
 
+        // Public read: usernames and scores only, so the board works before login.
+        app.MapGet("/api/leaderboard", async (int? limit, LeaderboardService leaderboard, CancellationToken ct) =>
+            Results.Ok(await leaderboard.GetLeaderboardAsync(limit ?? LeaderboardService.DefaultLimit, ct)))
+        .WithName("GetLeaderboard")
+        .WithTags("Leaderboard")
+        .Produces<LeaderboardResponse>()
+        .Produces(StatusCodes.Status400BadRequest);
+
         return app;
     }
 
