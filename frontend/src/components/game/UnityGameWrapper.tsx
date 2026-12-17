@@ -93,6 +93,21 @@ interface FinishedRun {
   seed?: number;
 }
 
+// Guests play the starter loadout with no account. Every call mints a new session id, because
+// Unity rejects a repeated one. No `seed` or `dailySeedId`: `JsonUtility` can't read `null`.
+function buildGuestPayload(): InitPayload {
+  return {
+    runSessionId: crypto.randomUUID(),
+    playerId: "00000000-0000-0000-0000-000000000000",
+    displayName: "GUEST",
+    equippedWeaponCode: "weapon_pulse_blaster",
+    equippedPerkCodes: [],
+    unlockedItemCodes: ["weapon_pulse_blaster"],
+    targetDurationSeconds: TARGET_DURATION_SECONDS,
+    mode: "standard",
+  };
+}
+
 export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>) {
   // No unload() on unmount: <Unity> already quits a running instance itself.
   const {
@@ -120,6 +135,8 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
   const [unsavedCount, setUnsavedCount] = useState(0);
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasBadResult, setHasBadResult] = useState(false);
+  // A guest's finished run. It lives only here: never cached, never submitted.
+  const [guestResult, setGuestResult] = useState<RunResultPayload | null>(null);
   // Set only by a run that finishes on this visit, so resubmitted old results stay quiet.
   const [finishedRun, setFinishedRun] = useState<FinishedRun | null>(null);
   const [startState, setStartState] = useState<"idle" | "starting" | "failed">("idle");
@@ -150,9 +167,16 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
   // `unity-ready` is ignored. Requests may overlap, but their payloads are queued in call order:
   // an older run session id can never arrive after a newer one.
   const initializeUnityRun = useCallback(async ({ isRestart = false } = {}) => {
-    // Guests open no run session and load no profile.
-    if (mode === "guest") return false;
     const lifetime = lifetimeRef.current?.signal;
+    // Guests make no requests, so their payload is queued at once.
+    if (mode === "guest") {
+      if (!lifetime) return false;
+      const payload = buildGuestPayload();
+      setOutbox((queued) => [...queued, payload]);
+      setGuestResult(null);
+      setHasBadResult(false);
+      return true;
+    }
     if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return false;
     inFlightCountRef.current += 1;
     const requestNumber = ++latestRequestRef.current;
@@ -243,6 +267,21 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
     return () => window.removeEventListener(RUN_COMPLETED_EVENT, onRunCompleted);
   }, [userId, mode, submitRun]);
 
+  useEffect(() => {
+    if (mode !== "guest") return;
+    const onGuestRunCompleted = (event: Event) => {
+      const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+      const payload = parseRunResult(detail);
+      setHasBadResult(!payload);
+      setGuestResult(payload);
+      if (!payload) console.error("[ArenaPulse] Malformed run result", detail);
+      else if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] RunResult (guest)", payload);
+    };
+
+    window.addEventListener(RUN_COMPLETED_EVENT, onGuestRunCompleted);
+    return () => window.removeEventListener(RUN_COMPLETED_EVENT, onGuestRunCompleted);
+  }, [mode]);
+
   // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
   // there, so fetched payloads wait here for the instance.
   useEffect(() => {
@@ -264,6 +303,11 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
 
   // The overlay stays up until the new session id arrives: Unity resets as soon as it gets it.
   async function playAgain() {
+    // Nothing to wait for, so no "Starting run…" state.
+    if (mode === "guest") {
+      void initializeUnityRun({ isRestart: true });
+      return;
+    }
     if (isStartingRef.current) return;
     isStartingRef.current = true;
     setStartState("starting");
@@ -312,7 +356,7 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
   else if (lastRun?.status === "rejected") runStatus = "The server rejected that run's result.";
   else if (lastRun?.status === "saved") {
     runStatus = lastRun.reward ? `Run saved. +${lastRun.reward.coinsAwarded} coins.` : "Run saved.";
-  }
+  } else if (guestResult) runStatus = "Guest run finished. Nothing is saved.";
   const hasRunProblem = hasBadResult || unsavedCount > 0 || lastRun?.status === "rejected";
 
   function focusCanvas() {
@@ -391,6 +435,7 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
         <div role="status" className="min-w-0 flex-1 text-sm">
+          {mode === "guest" && <p className="font-display font-semibold text-pulse">Guest Trial · Unranked</p>}
           {activeSeed !== undefined && <p className="font-display font-semibold text-pulse">{formatDailyBadge(activeSeed)}</p>}
           <p className={initState.kind === "failed" ? "text-hazard" : "text-haze"}>
             {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
