@@ -12,4 +12,10 @@ public record LeaderboardEntryDto(
     DateTime CompletedAt
 );
 
-public record LeaderboardResponse(IReadOnlyList<LeaderboardEntryDto> Entries);
+/// <summary><see cref="Date"/> and <see cref="Seed"/> are set on daily boards only.</summary>
+public record LeaderboardResponse(
+    string Mode,
+    DateOnly? Date,
+    int? Seed,
+    IReadOnlyList<LeaderboardEntryDto> Entries
+);

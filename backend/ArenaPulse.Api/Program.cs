@@ -42,6 +42,8 @@ public class Program
         builder.Services.AddScoped<PlayerService>();
         builder.Services.AddScoped<IRunService, RunService>();
         builder.Services.AddScoped<LeaderboardService>();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddScoped<DailyChallengeService>();
 
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -72,6 +74,7 @@ public class Program
         app.MapAuthEndpoints();
         app.MapPlayerEndpoints();
         app.MapRunEndpoints();
+        app.MapDailyChallengeEndpoints();
 
         app.Run();
     }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using ArenaPulse.Api.Common;
 using ArenaPulse.Api.Contracts;
@@ -11,12 +12,14 @@ public static class RunEndpoints
     {
         var group = app.MapGroup("/api/runs").RequireAuthorization().WithTags("Runs");
 
-        group.MapPost("/start", async (ClaimsPrincipal user, IRunService runs, CancellationToken ct) =>
+        // The body is optional: without one the run is a standard run.
+        group.MapPost("/start", async (
+            StartRunRequest? request, ClaimsPrincipal user, IRunService runs, CancellationToken ct) =>
         {
             if (!user.TryGetUserId(out var userId))
                 return Results.Unauthorized();
 
-            var result = await runs.StartRunAsync(userId, ct);
+            var result = await runs.StartRunAsync(userId, request?.Mode, ct);
 
             return result.Status == RunStatus.Success
                 ? Results.Created((string?)null, result.Value)
@@ -24,6 +27,7 @@ public static class RunEndpoints
         })
         .WithName("StartRun")
         .Produces<RunStartResponse>(StatusCodes.Status201Created)
+        .ProducesValidationProblem()
         .Produces(StatusCodes.Status401Unauthorized);
 
         group.MapPost("/complete", async (
@@ -45,12 +49,34 @@ public static class RunEndpoints
         .ProducesProblem(StatusCodes.Status409Conflict);
 
         // Public read: usernames and scores only, so the board works before login.
-        app.MapGet("/api/leaderboard", async (int? limit, LeaderboardService leaderboard, CancellationToken ct) =>
-            Results.Ok(await leaderboard.GetLeaderboardAsync(limit ?? LeaderboardService.DefaultLimit, ct)))
+        app.MapGet("/api/leaderboard", async (
+            int? limit, string? mode, string? date, LeaderboardService leaderboard, CancellationToken ct) =>
+        {
+            var errors = new Dictionary<string, string[]>();
+
+            mode ??= RunModes.Standard;
+            if (!RunModes.IsValid(mode))
+                errors["mode"] = [RunModes.InvalidMessage];
+
+            DateOnly? day = null;
+            if (date is not null)
+            {
+                if (DateOnly.TryParseExact(
+                        date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                    day = parsed;
+                else
+                    errors["date"] = ["Must be a date in yyyy-MM-dd format."];
+            }
+
+            return errors.Count > 0
+                ? Results.ValidationProblem(errors)
+                : Results.Ok(await leaderboard.GetLeaderboardAsync(
+                    limit ?? LeaderboardService.DefaultLimit, mode, day, ct));
+        })
         .WithName("GetLeaderboard")
         .WithTags("Leaderboard")
         .Produces<LeaderboardResponse>()
-        .Produces(StatusCodes.Status400BadRequest);
+        .ProducesValidationProblem();
 
         return app;
     }
