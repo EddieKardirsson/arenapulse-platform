@@ -1,5 +1,6 @@
 "use client";
 
+import { Play } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import ArenaScope from "@/components/ArenaScope";
@@ -49,6 +50,10 @@ export default function HomePage() {
             <>
               <Link href="/register" className="btn btn-primary">
                 Create account
+              </Link>
+              <Link href="/play?mode=guest" className="btn btn-secondary gap-2">
+                <Play aria-hidden="true" className="size-5" />
+                Play as Guest
               </Link>
               <Link href="/login" className="btn btn-secondary">
                 Sign in

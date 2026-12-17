@@ -16,7 +16,7 @@ import {
   type PendingRun,
   type SubmitOutcome,
 } from "@/lib/runApi";
-import type { InitPayload, RunMode, RunResultPayload } from "@/types/game-bridge";
+import type { InitPayload, PlayMode, RunMode, RunResultPayload } from "@/types/game-bridge";
 
 const UNITY_CONFIG = {
   loaderUrl: "/game/Build/game.loader.js",
@@ -93,7 +93,7 @@ interface FinishedRun {
   seed?: number;
 }
 
-export default function UnityGameWrapper({ mode }: Readonly<{ mode: RunMode }>) {
+export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>) {
   // No unload() on unmount: <Unity> already quits a running instance itself.
   const {
     unityProvider,
@@ -150,6 +150,8 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: RunMode }>) 
   // `unity-ready` is ignored. Requests may overlap, but their payloads are queued in call order:
   // an older run session id can never arrive after a newer one.
   const initializeUnityRun = useCallback(async ({ isRestart = false } = {}) => {
+    // Guests open no run session and load no profile.
+    if (mode === "guest") return false;
     const lifetime = lifetimeRef.current?.signal;
     if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return false;
     inFlightCountRef.current += 1;
@@ -214,7 +216,8 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: RunMode }>) 
   }, [initializeUnityRun]);
 
   useEffect(() => {
-    if (!userId) return;
+    // Guest runs are never cached or submitted, and earlier cached runs stay untouched.
+    if (!userId || mode === "guest") return;
     const onRunCompleted = (event: Event) => {
       const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
       const payload = parseRunResult(detail);
