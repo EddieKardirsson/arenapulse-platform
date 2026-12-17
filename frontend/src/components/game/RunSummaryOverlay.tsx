@@ -1,6 +1,6 @@
 "use client";
 
-import { Coins, House, Play, RotateCw, Star } from "lucide-react";
+import { Coins, House, Play, RotateCw, Star, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { formatDailyBadge, formatSurvival } from "@/lib/format";
@@ -16,35 +16,36 @@ const WEAPON_NAMES: Record<string, string> = {
 // Keys the dialog uses itself. Unity listens on `window`, so they must not bubble that far.
 const DIALOG_KEYS = new Set(["Tab", "Enter", " ", "Escape"]);
 
-interface RunSummaryOverlayProps {
+// A player's run is submitted and rewarded. A guest's run is shown once and discarded.
+type RunSummaryOverlayProps = {
   result: RunResultPayload;
-  mode: RunMode;
-  seed?: number;
-  submission: SubmitOutcome | { status: "saving" };
-  startState: "idle" | "starting" | "failed";
   onPlayAgain: () => void;
-  onRetrySync: () => void;
   onDismiss: () => void;
-}
+} & (
+  | {
+      variant: "player";
+      mode: RunMode;
+      seed?: number;
+      submission: SubmitOutcome | { status: "saving" };
+      startState: "idle" | "starting" | "failed";
+      onRetrySync: () => void;
+    }
+  | { variant: "guest"; isSignedIn: boolean }
+);
 
-export default function RunSummaryOverlay({
-  result,
-  mode,
-  seed,
-  submission,
-  startState,
-  onPlayAgain,
-  onRetrySync,
-  onDismiss,
-}: Readonly<RunSummaryOverlayProps>) {
+export default function RunSummaryOverlay(props: Readonly<RunSummaryOverlayProps>) {
+  const { result, onPlayAgain, onDismiss } = props;
+  const player = props.variant === "player" ? props : null;
+  // Guests have no session to open, so they never wait.
+  const isStarting = player?.startState === "starting";
+  const isSignedOutGuest = props.variant === "guest" && !props.isSignedIn;
   const dialogRef = useRef<HTMLDivElement>(null);
   const playAgainRef = useRef<HTMLButtonElement>(null);
-  const isStarting = startState === "starting";
 
   // Focuses the primary action on open, and again if the focused control disappears.
   useEffect(() => {
     if (!dialogRef.current?.contains(document.activeElement)) playAgainRef.current?.focus({ preventScroll: true });
-  }, [submission.status]);
+  }, [player?.submission.status]);
 
   function isolateKey(event: KeyboardEvent<HTMLDivElement>) {
     if (DIALOG_KEYS.has(event.key)) event.stopPropagation();
@@ -69,7 +70,7 @@ export default function RunSummaryOverlay({
     { label: "Level Reached", value: result.finalLevel },
     { label: "Weapon", value: WEAPON_NAMES[result.weaponUsedCode] ?? result.weaponUsedCode },
   ];
-  const isNewBest = submission.status === "saved" && submission.reward?.isNewBestScore === true;
+  if (!player) stats.push({ label: "Coins (not saved)", value: result.coinsEarned.toLocaleString("en-US") });
 
   return (
     <div
@@ -96,17 +97,7 @@ export default function RunSummaryOverlay({
         >
           {result.survived ? "VICTORY" : "DEFEAT"}
         </h2>
-        {mode === "daily" && (
-          <p className="mt-3 text-sm font-semibold text-haze">
-            {seed === undefined ? "Daily Challenge" : formatDailyBadge(seed)}
-          </p>
-        )}
-        {isNewBest && (
-          <p className="mt-3 flex items-center justify-center gap-2 font-display font-semibold text-pulse">
-            <Star aria-hidden="true" className="size-4" />
-            {mode === "daily" ? "New Best Daily Score" : "New Best Score"}
-          </p>
-        )}
+        {player && <PlayerHeadline {...player} />}
 
         <dl className="mt-4 flex flex-wrap justify-center gap-2">
           {stats.map(({ label, value }) => (
@@ -117,34 +108,21 @@ export default function RunSummaryOverlay({
           ))}
         </dl>
 
-        <div role="status" className="mt-4 rounded-sm border border-rail bg-void p-3">
-          <p className="flex items-center justify-center gap-2 font-display text-xl font-bold tabular-nums">
-            <Coins aria-hidden="true" className="size-5 text-arc" />
-            {submission.status === "saved" && submission.reward
-              ? `+${submission.reward.coinsAwarded.toLocaleString("en-US")} Coins`
-              : `+${result.coinsEarned.toLocaleString("en-US")} Coins earned`}
-          </p>
-          {submission.status === "saved" && (
+        {player ? (
+          <PlayerRewards {...player} />
+        ) : (
+          <div role="status" className="mt-4 rounded-sm border border-rail bg-void p-3">
+            <p className="font-display text-xl font-bold text-pulse">Unranked Guest Trial</p>
             <p className="mt-1 text-sm text-haze">
-              {submission.reward
-                ? `Balance: ${submission.reward.newCoinBalance.toLocaleString("en-US")} Coins`
-                : "This run was already saved."}
+              Runs, coins, and leaderboard ranks aren&apos;t saved.{" "}
+              {isSignedOutGuest
+                ? "Create an account to keep progress from future runs, unlock Armory gear, and climb the leaderboards."
+                : "Start a run from the Hub to keep progress."}
             </p>
-          )}
-          {submission.status === "saving" && <p className="mt-1 text-sm text-haze">Syncing run rewards…</p>}
-          {submission.status === "pending" && <p className="mt-1 text-sm text-hazard">Queued for sync.</p>}
-          {submission.status === "rejected" && (
-            <p className="mt-1 text-sm text-hazard">The server rejected this run, so no coins were credited.</p>
-          )}
-        </div>
-        {submission.status === "pending" && (
-          <button type="button" onClick={onRetrySync} className="btn btn-secondary mt-3 h-10 gap-2 px-4">
-            <RotateCw aria-hidden="true" className="size-4" />
-            Retry Sync
-          </button>
+          </div>
         )}
 
-        {startState === "failed" && (
+        {player?.startState === "failed" && (
           <p role="alert" className="mt-4 text-sm text-hazard">
             Couldn&apos;t start a new run. Try again.
           </p>
@@ -163,12 +141,73 @@ export default function RunSummaryOverlay({
             <Play aria-hidden="true" className="size-5" />
             {isStarting ? "Starting run…" : "Play Again"}
           </button>
-          <Link href="/hub" className="btn btn-secondary gap-2">
+          {isSignedOutGuest && (
+            <Link href="/register" className="btn btn-secondary gap-2">
+              <UserPlus aria-hidden="true" className="size-5" />
+              Create Account to Save Progress
+            </Link>
+          )}
+          <Link href={isSignedOutGuest ? "/" : "/hub"} className="btn btn-secondary gap-2">
             <House aria-hidden="true" className="size-5" />
-            Return to Hub
+            {isSignedOutGuest ? "Back to Home" : "Return to Hub"}
           </Link>
         </div>
       </div>
     </div>
+  );
+}
+
+type PlayerProps = Extract<RunSummaryOverlayProps, { variant: "player" }>;
+
+function PlayerHeadline({ mode, seed, submission }: Readonly<PlayerProps>) {
+  const isNewBest = submission.status === "saved" && submission.reward?.isNewBestScore === true;
+
+  return (
+    <>
+      {mode === "daily" && (
+        <p className="mt-3 text-sm font-semibold text-haze">
+          {seed === undefined ? "Daily Challenge" : formatDailyBadge(seed)}
+        </p>
+      )}
+      {isNewBest && (
+        <p className="mt-3 flex items-center justify-center gap-2 font-display font-semibold text-pulse">
+          <Star aria-hidden="true" className="size-4" />
+          {mode === "daily" ? "New Best Daily Score" : "New Best Score"}
+        </p>
+      )}
+    </>
+  );
+}
+
+function PlayerRewards({ result, submission, onRetrySync }: Readonly<PlayerProps>) {
+  return (
+    <>
+      <div role="status" className="mt-4 rounded-sm border border-rail bg-void p-3">
+        <p className="flex items-center justify-center gap-2 font-display text-xl font-bold tabular-nums">
+          <Coins aria-hidden="true" className="size-5 text-arc" />
+          {submission.status === "saved" && submission.reward
+            ? `+${submission.reward.coinsAwarded.toLocaleString("en-US")} Coins`
+            : `+${result.coinsEarned.toLocaleString("en-US")} Coins earned`}
+        </p>
+        {submission.status === "saved" && (
+          <p className="mt-1 text-sm text-haze">
+            {submission.reward
+              ? `Balance: ${submission.reward.newCoinBalance.toLocaleString("en-US")} Coins`
+              : "This run was already saved."}
+          </p>
+        )}
+        {submission.status === "saving" && <p className="mt-1 text-sm text-haze">Syncing run rewards…</p>}
+        {submission.status === "pending" && <p className="mt-1 text-sm text-hazard">Queued for sync.</p>}
+        {submission.status === "rejected" && (
+          <p className="mt-1 text-sm text-hazard">The server rejected this run, so no coins were credited.</p>
+        )}
+      </div>
+      {submission.status === "pending" && (
+        <button type="button" onClick={onRetrySync} className="btn btn-secondary mt-3 h-10 gap-2 px-4">
+          <RotateCw aria-hidden="true" className="size-4" />
+          Retry Sync
+        </button>
+      )}
+    </>
   );
 }

@@ -322,7 +322,7 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
   }
 
   const summary = lastRun && lastRun.payload.runSessionId === finishedRun?.runSessionId ? lastRun : null;
-  const isSummaryOpen = summary !== null;
+  const isSummaryOpen = summary !== null || guestResult !== null;
 
   useEffect(() => {
     if (wasSummaryOpenRef.current && !isSummaryOpen) canvasRef.current?.focus({ preventScroll: true });
@@ -356,7 +356,7 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
   else if (lastRun?.status === "rejected") runStatus = "The server rejected that run's result.";
   else if (lastRun?.status === "saved") {
     runStatus = lastRun.reward ? `Run saved. +${lastRun.reward.coinsAwarded} coins.` : "Run saved.";
-  } else if (guestResult) runStatus = "Guest run finished. Nothing is saved.";
+  }
   const hasRunProblem = hasBadResult || unsavedCount > 0 || lastRun?.status === "rejected";
 
   function focusCanvas() {
@@ -421,6 +421,7 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
 
         {summary && finishedRun && (
           <RunSummaryOverlay
+            variant="player"
             mode={finishedRun.mode}
             seed={finishedRun.seed}
             result={summary.payload}
@@ -429,6 +430,16 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
             onPlayAgain={() => void playAgain()}
             onRetrySync={() => void retryPendingRuns()}
             onDismiss={() => setFinishedRun(null)}
+          />
+        )}
+
+        {mode === "guest" && guestResult && (
+          <RunSummaryOverlay
+            variant="guest"
+            result={guestResult}
+            isSignedIn={Boolean(user)}
+            onPlayAgain={() => void playAgain()}
+            onDismiss={() => setGuestResult(null)}
           />
         )}
       </div>
