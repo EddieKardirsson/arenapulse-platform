@@ -3,9 +3,9 @@
 import { Coins, House, Play, RotateCw, Star } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { formatSurvival } from "@/lib/format";
+import { formatDailyBadge, formatSurvival } from "@/lib/format";
 import type { SubmitOutcome } from "@/lib/runApi";
-import type { RunResultPayload } from "@/types/game-bridge";
+import type { RunMode, RunResultPayload } from "@/types/game-bridge";
 
 const WEAPON_NAMES: Record<string, string> = {
   weapon_pulse_blaster: "Pulse Blaster",
@@ -18,6 +18,8 @@ const DIALOG_KEYS = new Set(["Tab", "Enter", " ", "Escape"]);
 
 interface RunSummaryOverlayProps {
   result: RunResultPayload;
+  mode: RunMode;
+  seed?: number;
   submission: SubmitOutcome | { status: "saving" };
   startState: "idle" | "starting" | "failed";
   onPlayAgain: () => void;
@@ -27,6 +29,8 @@ interface RunSummaryOverlayProps {
 
 export default function RunSummaryOverlay({
   result,
+  mode,
+  seed,
   submission,
   startState,
   onPlayAgain,
@@ -92,10 +96,15 @@ export default function RunSummaryOverlay({
         >
           {result.survived ? "VICTORY" : "DEFEAT"}
         </h2>
+        {mode === "daily" && (
+          <p className="mt-3 text-sm font-semibold text-haze">
+            {seed === undefined ? "Daily Challenge" : formatDailyBadge(seed)}
+          </p>
+        )}
         {isNewBest && (
           <p className="mt-3 flex items-center justify-center gap-2 font-display font-semibold text-pulse">
             <Star aria-hidden="true" className="size-4" />
-            New Best Score
+            {mode === "daily" ? "New Best Daily Score" : "New Best Score"}
           </p>
         )}
 

@@ -4,10 +4,15 @@ import Link from "next/link";
 import AuthGuard from "@/components/AuthGuard";
 import UnityGameWrapper from "@/components/game/UnityGameWrapper";
 import PlayerShell from "@/components/PlayerShell";
+import { toRunMode } from "@/types/game-bridge";
 
 export const metadata: Metadata = { title: "Arena | ArenaPulse" };
 
-export default function PlayPage() {
+export default async function PlayPage({
+  searchParams,
+}: Readonly<{ searchParams: Promise<{ mode?: string | string[] }> }>) {
+  const mode = toRunMode((await searchParams).mode);
+
   return (
     <AuthGuard>
       <PlayerShell wide>
@@ -18,7 +23,8 @@ export default function PlayPage() {
             Back to hub
           </Link>
         </div>
-        <UnityGameWrapper />
+        {/* A new mode gets a new Unity instance, so it never changes mid-session. */}
+        <UnityGameWrapper key={mode} mode={mode} />
       </PlayerShell>
     </AuthGuard>
   );

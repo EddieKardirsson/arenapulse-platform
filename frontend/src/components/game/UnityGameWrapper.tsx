@@ -5,17 +5,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
 import RunSummaryOverlay from "@/components/game/RunSummaryOverlay";
 import { useAuth } from "@/context/AuthContext";
-import { ApiError, authFetch } from "@/lib/auth";
+import { formatDailyBadge } from "@/lib/format";
 import { getArmory, getProfile } from "@/lib/playerApi";
 import {
   cachePendingRun,
   parseRunResult,
   readPendingRuns,
+  startRun,
   submitPendingRun,
   type PendingRun,
   type SubmitOutcome,
 } from "@/lib/runApi";
-import type { InitPayload, RunResultPayload } from "@/types/game-bridge";
+import type { InitPayload, RunMode, RunResultPayload } from "@/types/game-bridge";
 
 const UNITY_CONFIG = {
   loaderUrl: "/game/Build/game.loader.js",
@@ -68,37 +69,31 @@ type InitState =
 // The latest run's result, shown by the post-run overlay.
 type LastRun = { payload: RunResultPayload } & (SubmitOutcome | { status: "saving" });
 
-// `POST /api/runs/start` lands in EX-22 and answers `{ runSessionId }`. Until then the
-// route is missing (404/405), so a client-side id keeps the loadout handshake testable.
-async function resolveRunSessionId(signal: AbortSignal): Promise<string> {
-  const response = await authFetch("/api/runs/start", { method: "POST", signal });
-  if (response.status === 404 || response.status === 405) return crypto.randomUUID();
-  if (!response.ok) throw new ApiError("Couldn't start a run session.", response.status);
-
-  const body = (await response.json().catch(() => null)) as { runSessionId?: unknown } | null;
-  if (typeof body?.runSessionId !== "string") throw new ApiError("Unexpected run session response.", response.status);
-  return body.runSessionId;
-}
-
-async function buildInitPayload(signal: AbortSignal): Promise<InitPayload> {
-  const [profile, armory, runSessionId] = await Promise.all([
-    getProfile(signal),
-    getArmory(signal),
-    resolveRunSessionId(signal),
-  ]);
+async function buildInitPayload(mode: RunMode, signal: AbortSignal): Promise<InitPayload> {
+  const [profile, armory, run] = await Promise.all([getProfile(signal), getArmory(signal), startRun(mode, signal)]);
+  const { seed, dailySeedId } = run;
 
   return {
-    runSessionId,
+    runSessionId: run.runSessionId,
     playerId: profile.userId,
     displayName: profile.username,
     equippedWeaponCode: profile.equippedWeaponCode,
     equippedPerkCodes: profile.equippedPerkCodes,
     unlockedItemCodes: armory.items.filter((item) => item.isUnlocked).map((item) => item.code),
     targetDurationSeconds: TARGET_DURATION_SECONDS,
+    mode,
+    ...(mode === "daily" && seed !== null && dailySeedId !== null ? { seed, dailySeedId } : {}),
   };
 }
 
-export default function UnityGameWrapper() {
+// What the overlay says about a finished run.
+interface FinishedRun {
+  runSessionId: string;
+  mode: RunMode;
+  seed?: number;
+}
+
+export default function UnityGameWrapper({ mode }: Readonly<{ mode: RunMode }>) {
   // No unload() on unmount: <Unity> already quits a running instance itself.
   const {
     unityProvider,
@@ -117,6 +112,8 @@ export default function UnityGameWrapper() {
   const inFlightCountRef = useRef(0);
   const latestRequestRef = useRef(0);
   const sentPayloadsRef = useRef(new WeakSet<InitPayload>());
+  // Every session opened on this visit, so a finished run keeps its own mode and seed.
+  const sessionsRef = useRef(new Map<string, InitPayload>());
   const [initState, setInitState] = useState<InitState>({ kind: "idle" });
   const [outbox, setOutbox] = useState<InitPayload[]>([]);
   const [lastRun, setLastRun] = useState<LastRun | null>(null);
@@ -124,7 +121,7 @@ export default function UnityGameWrapper() {
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasBadResult, setHasBadResult] = useState(false);
   // Set only by a run that finishes on this visit, so resubmitted old results stay quiet.
-  const [summaryRunId, setSummaryRunId] = useState<string | null>(null);
+  const [finishedRun, setFinishedRun] = useState<FinishedRun | null>(null);
   const [startState, setStartState] = useState<"idle" | "starting" | "failed">("idle");
   const frameRef = useRef<HTMLDivElement>(null);
   const isStartingRef = useRef(false);
@@ -159,7 +156,7 @@ export default function UnityGameWrapper() {
     const requestNumber = ++latestRequestRef.current;
     setInitState({ kind: "syncing" });
 
-    const request = buildInitPayload(AbortSignal.any([lifetime, AbortSignal.timeout(INIT_TIMEOUT_MS)])).catch(
+    const request = buildInitPayload(mode, AbortSignal.any([lifetime, AbortSignal.timeout(INIT_TIMEOUT_MS)])).catch(
       () => null,
     );
     const earlier = deliveryRef.current;
@@ -168,17 +165,20 @@ export default function UnityGameWrapper() {
       const payload = await request;
       if (lifetime.aborted) return;
       inFlightCountRef.current -= 1;
-      if (payload) setOutbox((queued) => [...queued, payload]);
+      if (payload) {
+        sessionsRef.current.set(payload.runSessionId, payload);
+        setOutbox((queued) => [...queued, payload]);
+      }
       if (requestNumber !== latestRequestRef.current) return;
       // Retrying a first sync would restart a run already in play, so only restarts offer it.
       setInitState(payload ? { kind: "synced" } : { kind: "failed", canRetry: isRestart });
       // A new run is on its way to Unity, so the finished one's summary can go.
-      if (payload && isRestart) setSummaryRunId(null);
+      if (payload && isRestart) setFinishedRun(null);
     })();
     deliveryRef.current = delivery;
     await delivery;
     return (await request) !== null;
-  }, []);
+  }, [mode]);
 
   // Posts a cached result and reflects the outcome. An older retried run never replaces a newer one.
   const submitRun = useCallback(async (run: PendingRun) => {
@@ -198,7 +198,7 @@ export default function UnityGameWrapper() {
     const onUnityReady = () => void initializeUnityRun();
     const onRunRestarted = () => {
       // Unity is already playing the new run.
-      setSummaryRunId(null);
+      setFinishedRun(null);
       void initializeUnityRun({ isRestart: true });
     };
     window.addEventListener(UNITY_READY_EVENT, onUnityReady);
@@ -228,7 +228,8 @@ export default function UnityGameWrapper() {
       const run = { userId, payload };
       cachePendingRun(run);
       setLastRun({ payload, status: "saving" });
-      setSummaryRunId(payload.runSessionId);
+      const session = sessionsRef.current.get(payload.runSessionId);
+      setFinishedRun({ runSessionId: payload.runSessionId, mode: session?.mode ?? mode, seed: session?.seed });
       setStartState("idle");
       void submitRun(run);
     };
@@ -237,7 +238,7 @@ export default function UnityGameWrapper() {
     // Results left over from an interrupted visit.
     readPendingRuns(userId).forEach((run) => void submitRun(run));
     return () => window.removeEventListener(RUN_COMPLETED_EVENT, onRunCompleted);
-  }, [userId, submitRun]);
+  }, [userId, mode, submitRun]);
 
   // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
   // there, so fetched payloads wait here for the instance.
@@ -273,7 +274,7 @@ export default function UnityGameWrapper() {
     void frameRef.current?.requestFullscreen?.().then(focusCanvas, () => undefined);
   }
 
-  const summary = lastRun && lastRun.payload.runSessionId === summaryRunId ? lastRun : null;
+  const summary = lastRun && lastRun.payload.runSessionId === finishedRun?.runSessionId ? lastRun : null;
   const isSummaryOpen = summary !== null;
 
   useEffect(() => {
@@ -286,9 +287,15 @@ export default function UnityGameWrapper() {
   }, [isLoaded]);
 
   const percent = Math.round(loadingProgression * 100);
+  // The newest session Unity was given. Hidden after a failed sync, when it may no longer apply.
+  const activeSeed = initState.kind === "failed" ? undefined : outbox.at(-1)?.seed;
+  const failedStatus =
+    mode === "daily"
+      ? `Couldn't start the daily challenge session, so this run isn't confirmed as today's challenge.${initState.kind === "failed" && !initState.canRetry ? " Reload to try again." : ""}`
+      : "Couldn't sync your loadout. Playing with default gear.";
   const loadoutStatus =
     initState.kind === "failed"
-      ? "Couldn't sync your loadout. Playing with default gear."
+      ? failedStatus
       : initState.kind === "syncing" || (initState.kind === "synced" && !unityInstance)
         ? "Syncing loadout…"
         : initState.kind === "synced"
@@ -365,20 +372,23 @@ export default function UnityGameWrapper() {
           </div>
         )}
 
-        {summary && (
+        {summary && finishedRun && (
           <RunSummaryOverlay
+            mode={finishedRun.mode}
+            seed={finishedRun.seed}
             result={summary.payload}
             submission={isRetrying && summary.status !== "saved" ? { status: "saving" } : summary}
             startState={startState}
             onPlayAgain={() => void playAgain()}
             onRetrySync={() => void retryPendingRuns()}
-            onDismiss={() => setSummaryRunId(null)}
+            onDismiss={() => setFinishedRun(null)}
           />
         )}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
         <div role="status" className="min-w-0 flex-1 text-sm">
+          {activeSeed !== undefined && <p className="font-display font-semibold text-pulse">{formatDailyBadge(activeSeed)}</p>}
           <p className={initState.kind === "failed" ? "text-hazard" : "text-haze"}>
             {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
           </p>

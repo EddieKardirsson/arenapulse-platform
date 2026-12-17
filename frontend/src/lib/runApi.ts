@@ -1,5 +1,5 @@
-import { authFetch, getSession } from "@/lib/auth";
-import type { RunCompleteResponse, RunResultPayload } from "@/types/game-bridge";
+import { ApiError, authFetch, getSession } from "@/lib/auth";
+import type { RunCompleteResponse, RunMode, RunResultPayload, RunStartResponse } from "@/types/game-bridge";
 
 const PENDING_KEY = "arenapulse:pending-run-result";
 // Long enough for a Render cold start.
@@ -72,6 +72,31 @@ export function cachePendingRun(run: PendingRun): void {
 }
 
 const removePendingRun = (run: PendingRun) => writeAll(readAll().filter((other) => !isSameRun(other, run)));
+
+/** `POST /api/runs/start`. Throws on a non-2xx or malformed response. */
+export async function startRun(mode: RunMode, signal?: AbortSignal): Promise<RunStartResponse> {
+  const response = await authFetch("/api/runs/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+    signal,
+  });
+  if (!response.ok) {
+    throw new ApiError(`Couldn't start a run session (HTTP ${response.status}).`, response.status);
+  }
+
+  const body: unknown = await response.json().catch(() => null);
+  if (!isRecord(body) || !isText(body.runSessionId)) {
+    throw new ApiError("Unexpected run session response.", response.status);
+  }
+
+  return {
+    runSessionId: body.runSessionId,
+    mode,
+    seed: isNumber(body.seed) ? body.seed : null,
+    dailySeedId: isText(body.dailySeedId) ? body.dailySeedId : null,
+  };
+}
 
 /** `POST /api/runs/complete`. Never throws; `pending` means it is worth retrying. */
 export async function submitRunResult(payload: RunResultPayload, signal?: AbortSignal): Promise<SubmitOutcome> {
