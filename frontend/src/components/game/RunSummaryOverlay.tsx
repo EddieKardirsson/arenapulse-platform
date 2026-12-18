@@ -144,7 +144,7 @@ export default function RunSummaryOverlay(props: Readonly<RunSummaryOverlayProps
           {isSignedOutGuest && (
             <Link href="/register" className="btn btn-secondary gap-2">
               <UserPlus aria-hidden="true" className="size-5" />
-              Create Account to Save Progress
+              Create Account for Future Runs
             </Link>
           )}
           <Link href={isSignedOutGuest ? "/" : "/hub"} className="btn btn-secondary gap-2">

@@ -43,6 +43,7 @@ const CONTROL_HINTS = [
   { keys: "WASD / Arrows / Left Stick", action: "Move" },
   { keys: "P / Esc / Start", action: "Pause" },
   { keys: "1–3 / A", action: "Pick upgrade" },
+  { keys: "Tab", action: "Leave the game" },
 ] as const;
 
 // For an instance that finishes booting after the player has left the page. Unity looks its
@@ -329,9 +330,31 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
     wasSummaryOpenRef.current = isSummaryOpen;
   }, [isSummaryOpen]);
 
+  // Unity takes keyboard focus once it loads, unless the player has since moved on to other controls.
   useEffect(() => {
-    if (isLoaded) canvasRef.current?.focus({ preventScroll: true });
+    if (!isLoaded) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || frameRef.current?.contains(active)) {
+      canvasRef.current?.focus({ preventScroll: true });
+    }
   }, [isLoaded]);
+
+  // <Unity> only passes id, style, className and tabIndex to its canvas, so the rest is set here.
+  useEffect(() => {
+    canvasRef.current?.setAttribute("aria-label", "ArenaPulse game canvas");
+    canvasRef.current?.setAttribute("aria-describedby", "game-controls");
+  }, [isLoaded]);
+
+  // Unity cancels every Tab on `window`, which traps keyboard users in the game. Stopping Tab at
+  // `document` keeps it from Unity (and never cancels it), so the browser moves focus as usual.
+  // React and the post-run overlay's own Tab handling run earlier in the bubble, so are unaffected.
+  useEffect(() => {
+    const releaseTab = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) event.stopPropagation();
+    };
+    document.addEventListener("keydown", releaseTab);
+    return () => document.removeEventListener("keydown", releaseTab);
+  }, []);
 
   const percent = Math.round(loadingProgression * 100);
   // The newest session Unity was given. Hidden after a failed sync, when it may no longer apply.
@@ -377,7 +400,13 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
         onKeyDown={preventPageScroll}
         className="relative aspect-video w-full overflow-hidden rounded-lg border border-arc/40 bg-slate-900 shadow-[0_0_32px_-8px_var(--color-arc)] focus-within:border-arc [&:fullscreen]:aspect-auto [&:fullscreen]:max-w-none [&:fullscreen]:rounded-none [&:fullscreen]:border-0"
       >
-        <Unity ref={canvasRef} unityProvider={provider} tabIndex={0} className="block h-full w-full" />
+        <Unity
+          ref={canvasRef}
+          unityProvider={provider}
+          tabIndex={0}
+          // Inset, because the frame clips anything drawn outside the canvas.
+          className="block h-full w-full focus-visible:outline-offset-[-4px]"
+        />
 
         {!isLoaded && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-900 p-4 text-center sm:gap-6">
@@ -406,14 +435,6 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
                   </div>
                   <span className="w-12 text-right font-display font-semibold tabular-nums">{percent}%</span>
                 </div>
-                <dl className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-haze sm:text-sm">
-                  {CONTROL_HINTS.map(({ keys, action }) => (
-                    <div key={action} className="flex gap-2">
-                      <dt className="font-semibold text-frost">{keys}</dt>
-                      <dd>{action}</dd>
-                    </div>
-                  ))}
-                </dl>
               </>
             )}
           </div>
@@ -443,6 +464,15 @@ export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>)
           />
         )}
       </div>
+
+      <dl id="game-controls" aria-label="Game controls" className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs text-haze">
+        {CONTROL_HINTS.map(({ keys, action }) => (
+          <div key={action} className="flex gap-1.5">
+            <dt className="font-semibold text-frost">{keys}</dt>
+            <dd>{action}</dd>
+          </div>
+        ))}
+      </dl>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
         <div role="status" className="min-w-0 flex-1 text-sm">

@@ -90,11 +90,11 @@ export default function AuthForm({
 
   return (
     <div className="grid min-h-screen lg:grid-cols-[1.1fr_1fr]">
-      <aside className="hidden items-center justify-center border-r border-rail p-12 lg:flex">
+      <div aria-hidden="true" className="hidden items-center justify-center border-r border-rail p-12 lg:flex">
         <ArenaScope className="w-full max-w-xl" />
-      </aside>
+      </div>
 
-      <main className="flex flex-col justify-center px-6 py-12 sm:px-12">
+      <main id="main-content" tabIndex={-1} className="outline-none flex flex-col justify-center px-6 py-12 sm:px-12">
         <div className="mx-auto w-full max-w-sm">
           <Link href="/" className="font-display text-lg font-bold text-arc">
             ArenaPulse
@@ -107,7 +107,9 @@ export default function AuthForm({
             </p>
           )}
 
-          <form noValidate onSubmit={handleSubmit} className="mt-6 space-y-5">
+          <p className="mt-6 text-sm text-haze">All fields are required.</p>
+
+          <form noValidate onSubmit={handleSubmit} className="mt-3 space-y-5">
             {fields.map((field) => (
               <FormField
                 key={field.name}

@@ -33,7 +33,7 @@ export default function HomePage() {
   }, []);
 
   return (
-    <main className="mx-auto grid min-h-screen max-w-6xl content-center items-center gap-12 px-6 py-12 lg:grid-cols-2">
+    <main id="main-content" tabIndex={-1} className="mx-auto outline-none grid min-h-screen max-w-6xl content-center items-center gap-12 px-6 py-12 lg:grid-cols-2">
       <div>
         <h1 className="font-display text-5xl font-bold tracking-tight sm:text-7xl">ArenaPulse</h1>
         <p className="mt-4 max-w-md text-xl text-haze">

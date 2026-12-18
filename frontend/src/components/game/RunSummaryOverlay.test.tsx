@@ -220,7 +220,7 @@ describe("RunSummaryOverlay · guest variant", () => {
     renderGuest({ isSignedIn: false });
 
     expect(screen.getByText(/Create an account to keep progress from future runs/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Create Account to Save Progress" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Create Account for Future Runs" })).toHaveAttribute(
       "href",
       "/register",
     );
@@ -233,7 +233,7 @@ describe("RunSummaryOverlay · guest variant", () => {
 
     expect(screen.getByText(/Start a run from the Hub to keep progress\./)).toBeInTheDocument();
     expect(screen.queryByText(/Create an account/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Create Account to Save Progress" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create Account for Future Runs" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Back to Home" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Return to Hub" })).toHaveAttribute("href", "/hub");
   });
