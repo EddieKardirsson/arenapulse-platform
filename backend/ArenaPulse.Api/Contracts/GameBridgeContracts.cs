@@ -7,7 +7,10 @@ public record InitPayloadDto(
     string EquippedWeaponCode,
     IReadOnlyList<string> EquippedPerkCodes,
     IReadOnlyList<string> UnlockedItemCodes,
-    int TargetDurationSeconds
+    int TargetDurationSeconds,
+    string Mode = "standard",
+    int? Seed = null,
+    Guid? DailySeedId = null
 );
 
 public record RunResultPayloadDto(
@@ -22,7 +25,15 @@ public record RunResultPayloadDto(
     DateTimeOffset CompletedAtUtc
 );
 
-public record RunStartResponse(Guid RunSessionId);
+/// <summary>Optional body of <c>POST /api/runs/start</c>; an omitted mode means "standard".</summary>
+public record StartRunRequest(string? Mode);
+
+public record RunStartResponse(
+    Guid RunSessionId,
+    string Mode,
+    int? Seed,
+    Guid? DailySeedId
+);
 
 public record RunCompleteResponse(
     Guid RunId,

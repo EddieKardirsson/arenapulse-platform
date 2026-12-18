@@ -1,10 +1,11 @@
 "use client";
 
-import { Coins, Crosshair, Play, Repeat, Skull, Swords, Timer, Zap } from "lucide-react";
+import { CalendarDays, Coins, Crosshair, Play, Repeat, Skull, Swords, Timer, Zap } from "lucide-react";
 import Link from "next/link";
 import { ResourceStatus, useApiResource } from "@/components/ApiResource";
 import LeaderboardTable from "@/components/LeaderboardTable";
-import { formatSurvival } from "@/lib/format";
+import { getDailyChallenge } from "@/lib/dailyChallengeApi";
+import { formatSurvival, formatUtcDate, formatUtcTime } from "@/lib/format";
 import { getLeaderboard } from "@/lib/leaderboardApi";
 import { getArmory, getProfile, MAX_EQUIPPED_PERKS } from "@/lib/playerApi";
 
@@ -15,7 +16,7 @@ async function loadHub(signal: AbortSignal) {
   return { profile, names };
 }
 
-const loadTopFive = (signal: AbortSignal) => getLeaderboard(5, signal);
+const loadTopFive = (signal: AbortSignal) => getLeaderboard({ limit: 5 }, signal);
 
 export default function HubView() {
   const { data, error, retry } = useApiResource(loadHub);
@@ -24,8 +25,50 @@ export default function HubView() {
     <>
       <h1 className="font-display text-3xl font-bold">Hub</h1>
       {data ? <HubContent {...data} /> : <ResourceStatus error={error} onRetry={retry} label="Loading your profile…" />}
+      <DailyChallengeCard />
       <TopFive />
     </>
+  );
+}
+
+// Loads on its own too. The play button works even if the details don't load.
+function DailyChallengeCard() {
+  const { data, error, retry } = useApiResource(getDailyChallenge);
+
+  return (
+    <section aria-labelledby="daily-heading" className="mt-6 rounded-sm border border-pulse bg-deck p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="daily-heading" className="flex items-center gap-2 font-display text-xl font-bold">
+          <CalendarDays aria-hidden="true" className="size-5 text-pulse" />
+          Daily Challenge
+        </h2>
+        <Link href="/leaderboard?mode=daily" className="font-semibold text-arc hover:underline">
+          View Daily Leaderboard →
+        </Link>
+      </div>
+      {data ? (
+        <dl className="mt-4 flex flex-wrap gap-x-8 gap-y-2">
+          <div>
+            <dt className="text-sm text-haze">Date (UTC)</dt>
+            <dd className="font-display font-semibold">{formatUtcDate(data.date)}</dd>
+          </div>
+          <div>
+            <dt className="text-sm text-haze">Seed</dt>
+            <dd className="font-display font-semibold tabular-nums">{data.seed}</dd>
+          </div>
+          <div>
+            <dt className="text-sm text-haze">Resets</dt>
+            <dd className="font-display font-semibold tabular-nums">{formatUtcTime(data.nextResetAtUtc)}</dd>
+          </div>
+        </dl>
+      ) : (
+        <ResourceStatus error={error} onRetry={retry} label="Loading today's challenge…" />
+      )}
+      <Link href="/play?mode=daily" className="btn btn-primary mt-5 gap-2 px-8">
+        <Play aria-hidden="true" className="size-5" />
+        Play Daily Challenge
+      </Link>
+    </section>
   );
 }
 

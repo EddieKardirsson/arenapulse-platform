@@ -5,17 +5,18 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { Unity, useUnityContext, type UnityInstance } from "react-unity-webgl";
 import RunSummaryOverlay from "@/components/game/RunSummaryOverlay";
 import { useAuth } from "@/context/AuthContext";
-import { ApiError, authFetch } from "@/lib/auth";
+import { formatDailyBadge } from "@/lib/format";
 import { getArmory, getProfile } from "@/lib/playerApi";
 import {
   cachePendingRun,
   parseRunResult,
   readPendingRuns,
+  startRun,
   submitPendingRun,
   type PendingRun,
   type SubmitOutcome,
 } from "@/lib/runApi";
-import type { InitPayload, RunResultPayload } from "@/types/game-bridge";
+import type { InitPayload, PlayMode, RunMode, RunResultPayload } from "@/types/game-bridge";
 
 const UNITY_CONFIG = {
   loaderUrl: "/game/Build/game.loader.js",
@@ -24,7 +25,7 @@ const UNITY_CONFIG = {
   codeUrl: "/game/Build/game.wasm.unityweb",
   companyName: "ArenaPulse",
   productName: "ArenaPulse",
-  productVersion: "0.1.3",
+  productVersion: "0.1.4",
   webglContextAttributes: { preserveDrawingBuffer: false },
 };
 
@@ -42,6 +43,7 @@ const CONTROL_HINTS = [
   { keys: "WASD / Arrows / Left Stick", action: "Move" },
   { keys: "P / Esc / Start", action: "Pause" },
   { keys: "1–3 / A", action: "Pick upgrade" },
+  { keys: "Tab", action: "Leave the game" },
 ] as const;
 
 // For an instance that finishes booting after the player has left the page. Unity looks its
@@ -68,37 +70,46 @@ type InitState =
 // The latest run's result, shown by the post-run overlay.
 type LastRun = { payload: RunResultPayload } & (SubmitOutcome | { status: "saving" });
 
-// `POST /api/runs/start` lands in EX-22 and answers `{ runSessionId }`. Until then the
-// route is missing (404/405), so a client-side id keeps the loadout handshake testable.
-async function resolveRunSessionId(signal: AbortSignal): Promise<string> {
-  const response = await authFetch("/api/runs/start", { method: "POST", signal });
-  if (response.status === 404 || response.status === 405) return crypto.randomUUID();
-  if (!response.ok) throw new ApiError("Couldn't start a run session.", response.status);
-
-  const body = (await response.json().catch(() => null)) as { runSessionId?: unknown } | null;
-  if (typeof body?.runSessionId !== "string") throw new ApiError("Unexpected run session response.", response.status);
-  return body.runSessionId;
-}
-
-async function buildInitPayload(signal: AbortSignal): Promise<InitPayload> {
-  const [profile, armory, runSessionId] = await Promise.all([
-    getProfile(signal),
-    getArmory(signal),
-    resolveRunSessionId(signal),
-  ]);
+async function buildInitPayload(mode: RunMode, signal: AbortSignal): Promise<InitPayload> {
+  const [profile, armory, run] = await Promise.all([getProfile(signal), getArmory(signal), startRun(mode, signal)]);
+  const { seed, dailySeedId } = run;
 
   return {
-    runSessionId,
+    runSessionId: run.runSessionId,
     playerId: profile.userId,
     displayName: profile.username,
     equippedWeaponCode: profile.equippedWeaponCode,
     equippedPerkCodes: profile.equippedPerkCodes,
     unlockedItemCodes: armory.items.filter((item) => item.isUnlocked).map((item) => item.code),
     targetDurationSeconds: TARGET_DURATION_SECONDS,
+    mode,
+    ...(mode === "daily" && seed !== null && dailySeedId !== null ? { seed, dailySeedId } : {}),
   };
 }
 
-export default function UnityGameWrapper() {
+// What the overlay says about a finished run.
+interface FinishedRun {
+  runSessionId: string;
+  mode: RunMode;
+  seed?: number;
+}
+
+// Guests play the starter loadout with no account. Every call mints a new session id, because
+// Unity rejects a repeated one. No `seed` or `dailySeedId`: `JsonUtility` can't read `null`.
+function buildGuestPayload(): InitPayload {
+  return {
+    runSessionId: crypto.randomUUID(),
+    playerId: "00000000-0000-0000-0000-000000000000",
+    displayName: "GUEST",
+    equippedWeaponCode: "weapon_pulse_blaster",
+    equippedPerkCodes: [],
+    unlockedItemCodes: ["weapon_pulse_blaster"],
+    targetDurationSeconds: TARGET_DURATION_SECONDS,
+    mode: "standard",
+  };
+}
+
+export default function UnityGameWrapper({ mode }: Readonly<{ mode: PlayMode }>) {
   // No unload() on unmount: <Unity> already quits a running instance itself.
   const {
     unityProvider,
@@ -117,14 +128,18 @@ export default function UnityGameWrapper() {
   const inFlightCountRef = useRef(0);
   const latestRequestRef = useRef(0);
   const sentPayloadsRef = useRef(new WeakSet<InitPayload>());
+  // Every session opened on this visit, so a finished run keeps its own mode and seed.
+  const sessionsRef = useRef(new Map<string, InitPayload>());
   const [initState, setInitState] = useState<InitState>({ kind: "idle" });
   const [outbox, setOutbox] = useState<InitPayload[]>([]);
   const [lastRun, setLastRun] = useState<LastRun | null>(null);
   const [unsavedCount, setUnsavedCount] = useState(0);
   const [isRetrying, setIsRetrying] = useState(false);
   const [hasBadResult, setHasBadResult] = useState(false);
+  // A guest's finished run. It lives only here: never cached, never submitted.
+  const [guestResult, setGuestResult] = useState<RunResultPayload | null>(null);
   // Set only by a run that finishes on this visit, so resubmitted old results stay quiet.
-  const [summaryRunId, setSummaryRunId] = useState<string | null>(null);
+  const [finishedRun, setFinishedRun] = useState<FinishedRun | null>(null);
   const [startState, setStartState] = useState<"idle" | "starting" | "failed">("idle");
   const frameRef = useRef<HTMLDivElement>(null);
   const isStartingRef = useRef(false);
@@ -154,12 +169,21 @@ export default function UnityGameWrapper() {
   // an older run session id can never arrive after a newer one.
   const initializeUnityRun = useCallback(async ({ isRestart = false } = {}) => {
     const lifetime = lifetimeRef.current?.signal;
+    // Guests make no requests, so their payload is queued at once.
+    if (mode === "guest") {
+      if (!lifetime) return false;
+      const payload = buildGuestPayload();
+      setOutbox((queued) => [...queued, payload]);
+      setGuestResult(null);
+      setHasBadResult(false);
+      return true;
+    }
     if (!lifetime || (!isRestart && inFlightCountRef.current > 0)) return false;
     inFlightCountRef.current += 1;
     const requestNumber = ++latestRequestRef.current;
     setInitState({ kind: "syncing" });
 
-    const request = buildInitPayload(AbortSignal.any([lifetime, AbortSignal.timeout(INIT_TIMEOUT_MS)])).catch(
+    const request = buildInitPayload(mode, AbortSignal.any([lifetime, AbortSignal.timeout(INIT_TIMEOUT_MS)])).catch(
       () => null,
     );
     const earlier = deliveryRef.current;
@@ -168,17 +192,20 @@ export default function UnityGameWrapper() {
       const payload = await request;
       if (lifetime.aborted) return;
       inFlightCountRef.current -= 1;
-      if (payload) setOutbox((queued) => [...queued, payload]);
+      if (payload) {
+        sessionsRef.current.set(payload.runSessionId, payload);
+        setOutbox((queued) => [...queued, payload]);
+      }
       if (requestNumber !== latestRequestRef.current) return;
       // Retrying a first sync would restart a run already in play, so only restarts offer it.
       setInitState(payload ? { kind: "synced" } : { kind: "failed", canRetry: isRestart });
       // A new run is on its way to Unity, so the finished one's summary can go.
-      if (payload && isRestart) setSummaryRunId(null);
+      if (payload && isRestart) setFinishedRun(null);
     })();
     deliveryRef.current = delivery;
     await delivery;
     return (await request) !== null;
-  }, []);
+  }, [mode]);
 
   // Posts a cached result and reflects the outcome. An older retried run never replaces a newer one.
   const submitRun = useCallback(async (run: PendingRun) => {
@@ -198,7 +225,7 @@ export default function UnityGameWrapper() {
     const onUnityReady = () => void initializeUnityRun();
     const onRunRestarted = () => {
       // Unity is already playing the new run.
-      setSummaryRunId(null);
+      setFinishedRun(null);
       void initializeUnityRun({ isRestart: true });
     };
     window.addEventListener(UNITY_READY_EVENT, onUnityReady);
@@ -214,7 +241,8 @@ export default function UnityGameWrapper() {
   }, [initializeUnityRun]);
 
   useEffect(() => {
-    if (!userId) return;
+    // Guest runs are never cached or submitted, and earlier cached runs stay untouched.
+    if (!userId || mode === "guest") return;
     const onRunCompleted = (event: Event) => {
       const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
       const payload = parseRunResult(detail);
@@ -228,7 +256,8 @@ export default function UnityGameWrapper() {
       const run = { userId, payload };
       cachePendingRun(run);
       setLastRun({ payload, status: "saving" });
-      setSummaryRunId(payload.runSessionId);
+      const session = sessionsRef.current.get(payload.runSessionId);
+      setFinishedRun({ runSessionId: payload.runSessionId, mode: session?.mode ?? mode, seed: session?.seed });
       setStartState("idle");
       void submitRun(run);
     };
@@ -237,7 +266,22 @@ export default function UnityGameWrapper() {
     // Results left over from an interrupted visit.
     readPendingRuns(userId).forEach((run) => void submitRun(run));
     return () => window.removeEventListener(RUN_COMPLETED_EVENT, onRunCompleted);
-  }, [userId, submitRun]);
+  }, [userId, mode, submitRun]);
+
+  useEffect(() => {
+    if (mode !== "guest") return;
+    const onGuestRunCompleted = (event: Event) => {
+      const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
+      const payload = parseRunResult(detail);
+      setHasBadResult(!payload);
+      setGuestResult(payload);
+      if (!payload) console.error("[ArenaPulse] Malformed run result", detail);
+      else if (process.env.NODE_ENV !== "production") console.debug("[ArenaPulse] RunResult (guest)", payload);
+    };
+
+    window.addEventListener(RUN_COMPLETED_EVENT, onGuestRunCompleted);
+    return () => window.removeEventListener(RUN_COMPLETED_EVENT, onGuestRunCompleted);
+  }, [mode]);
 
   // sendMessage does nothing until the Unity instance exists, and the ready event can beat it
   // there, so fetched payloads wait here for the instance.
@@ -260,6 +304,11 @@ export default function UnityGameWrapper() {
 
   // The overlay stays up until the new session id arrives: Unity resets as soon as it gets it.
   async function playAgain() {
+    // Nothing to wait for, so no "Starting run…" state.
+    if (mode === "guest") {
+      void initializeUnityRun({ isRestart: true });
+      return;
+    }
     if (isStartingRef.current) return;
     isStartingRef.current = true;
     setStartState("starting");
@@ -273,22 +322,50 @@ export default function UnityGameWrapper() {
     void frameRef.current?.requestFullscreen?.().then(focusCanvas, () => undefined);
   }
 
-  const summary = lastRun && lastRun.payload.runSessionId === summaryRunId ? lastRun : null;
-  const isSummaryOpen = summary !== null;
+  const summary = lastRun && lastRun.payload.runSessionId === finishedRun?.runSessionId ? lastRun : null;
+  const isSummaryOpen = summary !== null || guestResult !== null;
 
   useEffect(() => {
     if (wasSummaryOpenRef.current && !isSummaryOpen) canvasRef.current?.focus({ preventScroll: true });
     wasSummaryOpenRef.current = isSummaryOpen;
   }, [isSummaryOpen]);
 
+  // Unity takes keyboard focus once it loads, unless the player has since moved on to other controls.
   useEffect(() => {
-    if (isLoaded) canvasRef.current?.focus({ preventScroll: true });
+    if (!isLoaded) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || frameRef.current?.contains(active)) {
+      canvasRef.current?.focus({ preventScroll: true });
+    }
   }, [isLoaded]);
 
+  // <Unity> only passes id, style, className and tabIndex to its canvas, so the rest is set here.
+  useEffect(() => {
+    canvasRef.current?.setAttribute("aria-label", "ArenaPulse game canvas");
+    canvasRef.current?.setAttribute("aria-describedby", "game-controls");
+  }, [isLoaded]);
+
+  // Unity cancels every Tab on `window`, which traps keyboard users in the game. Stopping Tab at
+  // `document` keeps it from Unity (and never cancels it), so the browser moves focus as usual.
+  // React and the post-run overlay's own Tab handling run earlier in the bubble, so are unaffected.
+  useEffect(() => {
+    const releaseTab = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) event.stopPropagation();
+    };
+    document.addEventListener("keydown", releaseTab);
+    return () => document.removeEventListener("keydown", releaseTab);
+  }, []);
+
   const percent = Math.round(loadingProgression * 100);
+  // The newest session Unity was given. Hidden after a failed sync, when it may no longer apply.
+  const activeSeed = initState.kind === "failed" ? undefined : outbox.at(-1)?.seed;
+  const failedStatus =
+    mode === "daily"
+      ? `Couldn't start the daily challenge session, so this run isn't confirmed as today's challenge.${initState.kind === "failed" && !initState.canRetry ? " Reload to try again." : ""}`
+      : "Couldn't sync your loadout. Playing with default gear.";
   const loadoutStatus =
     initState.kind === "failed"
-      ? "Couldn't sync your loadout. Playing with default gear."
+      ? failedStatus
       : initState.kind === "syncing" || (initState.kind === "synced" && !unityInstance)
         ? "Syncing loadout…"
         : initState.kind === "synced"
@@ -323,7 +400,13 @@ export default function UnityGameWrapper() {
         onKeyDown={preventPageScroll}
         className="relative aspect-video w-full overflow-hidden rounded-lg border border-arc/40 bg-slate-900 shadow-[0_0_32px_-8px_var(--color-arc)] focus-within:border-arc [&:fullscreen]:aspect-auto [&:fullscreen]:max-w-none [&:fullscreen]:rounded-none [&:fullscreen]:border-0"
       >
-        <Unity ref={canvasRef} unityProvider={provider} tabIndex={0} className="block h-full w-full" />
+        <Unity
+          ref={canvasRef}
+          unityProvider={provider}
+          tabIndex={0}
+          // Inset, because the frame clips anything drawn outside the canvas.
+          className="block h-full w-full focus-visible:outline-offset-[-4px]"
+        />
 
         {!isLoaded && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-slate-900 p-4 text-center sm:gap-6">
@@ -352,33 +435,49 @@ export default function UnityGameWrapper() {
                   </div>
                   <span className="w-12 text-right font-display font-semibold tabular-nums">{percent}%</span>
                 </div>
-                <dl className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-xs text-haze sm:text-sm">
-                  {CONTROL_HINTS.map(({ keys, action }) => (
-                    <div key={action} className="flex gap-2">
-                      <dt className="font-semibold text-frost">{keys}</dt>
-                      <dd>{action}</dd>
-                    </div>
-                  ))}
-                </dl>
               </>
             )}
           </div>
         )}
 
-        {summary && (
+        {summary && finishedRun && (
           <RunSummaryOverlay
+            variant="player"
+            mode={finishedRun.mode}
+            seed={finishedRun.seed}
             result={summary.payload}
             submission={isRetrying && summary.status !== "saved" ? { status: "saving" } : summary}
             startState={startState}
             onPlayAgain={() => void playAgain()}
             onRetrySync={() => void retryPendingRuns()}
-            onDismiss={() => setSummaryRunId(null)}
+            onDismiss={() => setFinishedRun(null)}
+          />
+        )}
+
+        {mode === "guest" && guestResult && (
+          <RunSummaryOverlay
+            variant="guest"
+            result={guestResult}
+            isSignedIn={Boolean(user)}
+            onPlayAgain={() => void playAgain()}
+            onDismiss={() => setGuestResult(null)}
           />
         )}
       </div>
 
+      <dl id="game-controls" aria-label="Game controls" className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-xs text-haze">
+        {CONTROL_HINTS.map(({ keys, action }) => (
+          <div key={action} className="flex gap-1.5">
+            <dt className="font-semibold text-frost">{keys}</dt>
+            <dd>{action}</dd>
+          </div>
+        ))}
+      </dl>
+
       <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
         <div role="status" className="min-w-0 flex-1 text-sm">
+          {mode === "guest" && <p className="font-display font-semibold text-pulse">Guest Trial · Unranked</p>}
+          {activeSeed !== undefined && <p className="font-display font-semibold text-pulse">{formatDailyBadge(activeSeed)}</p>}
           <p className={initState.kind === "failed" ? "text-hazard" : "text-haze"}>
             {loadoutStatus} {initState.kind !== "failed" && "Click the arena to give it keyboard focus."}
           </p>

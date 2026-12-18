@@ -15,6 +15,7 @@ public sealed class LeaderboardTests : IAsyncLifetime
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly List<string> _commands = [];
+    private readonly FixedTimeProvider _clock = new(new DateTimeOffset(Noon));
     private ArenaPulseDbContext _db = null!;
     private LeaderboardService _leaderboard = null!;
     private User _pilot = null!;
@@ -33,7 +34,7 @@ public sealed class LeaderboardTests : IAsyncLifetime
         _db.Users.Add(_pilot);
         await _db.SaveChangesAsync();
 
-        _leaderboard = new LeaderboardService(_db);
+        _leaderboard = new LeaderboardService(_db, new DailyChallengeService(_db, _clock));
     }
 
     public async Task DisposeAsync()
@@ -59,8 +60,27 @@ public sealed class LeaderboardTests : IAsyncLifetime
         _commands.Clear();
     }
 
+    private Task<LeaderboardResponse> BoardAsync(
+        string mode, DateOnly? date = null, int limit = LeaderboardService.DefaultLimit) =>
+        _leaderboard.GetLeaderboardAsync(limit, mode, date, CancellationToken.None);
+
     private async Task<IReadOnlyList<LeaderboardEntryDto>> TopAsync(int limit = LeaderboardService.DefaultLimit) =>
-        (await _leaderboard.GetLeaderboardAsync(limit, CancellationToken.None)).Entries;
+        (await BoardAsync("standard", limit: limit)).Entries;
+
+    private static DailySeed Seed(int day) => new()
+    {
+        ChallengeDate = new DateOnly(2026, 12, day),
+        SeedValue = 20261200 + day,
+    };
+
+    private GameRun DailyRun(DailySeed seed, int score)
+    {
+        var run = Run(score);
+        run.Mode = "daily";
+        run.DailySeedId = seed.Id;
+        run.SeedUsed = seed.SeedValue;
+        return run;
+    }
 
     [Fact]
     public async Task EmptyDatabase_ReturnsNoEntries()
@@ -148,6 +168,64 @@ public sealed class LeaderboardTests : IAsyncLifetime
 
         var command = Assert.Single(_commands);
         Assert.Equal(1, command.Split("JOIN").Length - 1);
+        Assert.Empty(_db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task StandardAndDailyBoards_AreSeparate_AndDailyIsScopedToItsDate()
+    {
+        var yesterday = Seed(15);
+        var today = Seed(16);
+        _db.DailySeeds.AddRange(yesterday, today);
+        var standard = Run(100);
+        var todays = DailyRun(today, 200);
+        var yesterdays = DailyRun(yesterday, 900);
+        await SeedAsync(standard, todays, yesterdays);
+
+        var standardBoard = await BoardAsync("standard", new DateOnly(2026, 12, 15));
+        var defaultDaily = await BoardAsync("daily");
+        var earlierDaily = await BoardAsync("daily", new DateOnly(2026, 12, 15));
+
+        Assert.Equal(("standard", null, null), (standardBoard.Mode, standardBoard.Date, standardBoard.Seed));
+        Assert.Equal(standard.Id, Assert.Single(standardBoard.Entries).RunId);
+        Assert.Equal(("daily", today.ChallengeDate, 20261216), (defaultDaily.Mode, defaultDaily.Date!.Value, defaultDaily.Seed!.Value));
+        Assert.Equal(todays.Id, Assert.Single(defaultDaily.Entries).RunId);
+        Assert.Equal(20261215, earlierDaily.Seed);
+        Assert.Equal(yesterdays.Id, Assert.Single(earlierDaily.Entries).RunId);
+    }
+
+    [Fact]
+    public async Task DailyBoard_WithoutValidatedRuns_IsEmpty()
+    {
+        var seed = Seed(16);
+        _db.DailySeeds.Add(seed);
+        var pending = DailyRun(seed, 500);
+        pending.IsValidated = false;
+        await SeedAsync(pending);
+
+        var seededDay = await BoardAsync("daily");
+        var unseededDay = await BoardAsync("daily", new DateOnly(2026, 1, 1));
+
+        Assert.Empty(seededDay.Entries);
+        Assert.Equal(20261216, seededDay.Seed);
+        Assert.Empty(unseededDay.Entries);
+        Assert.Null(unseededDay.Seed);
+        // Reading a board never creates a seed.
+        Assert.Equal(1, await _db.DailySeeds.CountAsync());
+    }
+
+    [Fact]
+    public async Task DailyBoard_ReadsRunsInOneJoinedQuery()
+    {
+        var seed = Seed(16);
+        _db.DailySeeds.Add(seed);
+        await SeedAsync(DailyRun(seed, 100));
+
+        await BoardAsync("daily");
+
+        // One lookup for the day's seed, then the board itself.
+        Assert.Equal(2, _commands.Count);
+        Assert.Equal(1, _commands[1].Split("JOIN").Length - 1);
         Assert.Empty(_db.ChangeTracker.Entries());
     }
 }

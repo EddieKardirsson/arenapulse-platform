@@ -1,4 +1,5 @@
 using ArenaPulse.Api.Data.Entities;
+using ArenaPulse.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace ArenaPulse.Api.Data;
@@ -31,7 +32,7 @@ public static class DatabaseSeeder
             db.DailySeeds.Add(new DailySeed
             {
                 ChallengeDate = today,
-                SeedValue = today.Year * 10000 + today.Month * 100 + today.Day,
+                SeedValue = DailyChallengeService.SeedFor(today),
                 CreatedAt = DateTime.UtcNow,
             });
         }

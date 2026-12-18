@@ -6,7 +6,13 @@ import { validateEmail, validateNewPassword, validateUsername, type FieldErrors 
 
 const FIELDS: ReadonlyArray<AuthFieldConfig> = [
   { name: "username", label: "Username", type: "text", autoComplete: "username", hint: "3–50 letters, digits, _ or -." },
-  { name: "email", label: "Email", type: "email", autoComplete: "email" },
+  {
+    name: "email",
+    label: "Email",
+    type: "email",
+    autoComplete: "email",
+    hint: "Use a fictional email (e.g. fake.person@example.com) — no verification email is sent. Remember it and your password to sign back in.",
+  },
   { name: "password", label: "Password", type: "password", autoComplete: "new-password", hint: "At least 8 characters." },
   { name: "confirmPassword", label: "Confirm password", type: "password", autoComplete: "new-password" },
 ];

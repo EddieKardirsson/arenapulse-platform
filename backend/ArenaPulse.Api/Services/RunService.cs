@@ -27,13 +27,13 @@ public sealed record RunResult<T>(RunStatus Status, T? Value, string? Error, Dic
 
 public interface IRunService
 {
-    Task<RunResult<RunStartResponse>> StartRunAsync(Guid userId, CancellationToken ct);
+    Task<RunResult<RunStartResponse>> StartRunAsync(Guid userId, string? mode, CancellationToken ct);
 
     Task<RunResult<RunCompleteResponse>> CompleteRunAsync(
         Guid userId, RunResultPayloadDto request, CancellationToken ct);
 }
 
-public sealed class RunService(ArenaPulseDbContext db) : IRunService
+public sealed class RunService(ArenaPulseDbContext db, DailyChallengeService challenges) : IRunService
 {
     private const string WeaponCategory = "Weapon";
 
@@ -49,16 +49,32 @@ public sealed class RunService(ArenaPulseDbContext db) : IRunService
     private const string SessionNotFoundMessage = "Unknown run session";
     private const string AlreadyCompletedMessage = "Run already completed";
 
-    public async Task<RunResult<RunStartResponse>> StartRunAsync(Guid userId, CancellationToken ct)
+    public async Task<RunResult<RunStartResponse>> StartRunAsync(Guid userId, string? mode, CancellationToken ct)
     {
+        mode ??= RunModes.Standard;
+        if (!RunModes.IsValid(mode))
+            return RunResult<RunStartResponse>.Invalid(new() { ["mode"] = [RunModes.InvalidMessage] });
+
         if (!await db.PlayerProfiles.AnyAsync(p => p.UserId == userId, ct))
             return RunResult<RunStartResponse>.Fail(RunStatus.PlayerNotFound, PlayerNotFoundMessage);
 
-        var run = new GameRun { UserId = userId, StartedAt = DateTime.UtcNow };
+        // The server picks the seed; completion never changes it, so a run that crosses midnight
+        // still counts for the day it started on.
+        var seed = mode == RunModes.Daily ? await challenges.GetOrCreateTodayAsync(ct) : null;
+
+        var run = new GameRun
+        {
+            UserId = userId,
+            StartedAt = DateTime.UtcNow,
+            Mode = mode,
+            DailySeedId = seed?.Id,
+            SeedUsed = seed?.SeedValue ?? 0,
+        };
         db.GameRuns.Add(run);
         await db.SaveChangesAsync(ct);
 
-        return RunResult<RunStartResponse>.Success(new RunStartResponse(run.Id));
+        return RunResult<RunStartResponse>.Success(
+            new RunStartResponse(run.Id, run.Mode, seed?.SeedValue, seed?.Id));
     }
 
     public async Task<RunResult<RunCompleteResponse>> CompleteRunAsync(
@@ -133,7 +149,7 @@ public sealed class RunService(ArenaPulseDbContext db) : IRunService
             return Fail(RunStatus.AlreadyCompleted, AlreadyCompletedMessage);
 
         var previousBest = await db.GameRuns
-            .Where(r => r.UserId == userId && r.IsValidated && r.Id != sessionId)
+            .Where(r => r.UserId == userId && r.Mode == run.Mode && r.IsValidated && r.Id != sessionId)
             .MaxAsync(r => (int?)r.Score, ct) ?? 0;
 
         var balance = await profile.Select(p => p.CoinBalance).SingleAsync(ct);

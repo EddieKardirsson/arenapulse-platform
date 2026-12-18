@@ -23,6 +23,7 @@ public sealed class RunServiceTests : IAsyncLifetime
     };
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly FixedTimeProvider _clock = new(new DateTimeOffset(2026, 12, 17, 23, 59, 0, TimeSpan.Zero));
     private ArenaPulseDbContext _db = null!;
     private RunService _runs = null!;
     private Guid _userId;
@@ -36,7 +37,7 @@ public sealed class RunServiceTests : IAsyncLifetime
         await DatabaseSeeder.SeedAsync(_db, CancellationToken.None);
 
         _userId = await RegisterAsync("pilot@example.com", "Pilot_01");
-        _runs = new RunService(_db);
+        _runs = CreateRunService(_db);
     }
 
     public async Task DisposeAsync()
@@ -44,6 +45,9 @@ public sealed class RunServiceTests : IAsyncLifetime
         await _db.DisposeAsync();
         await _connection.DisposeAsync();
     }
+
+    private RunService CreateRunService(ArenaPulseDbContext db) =>
+        new(db, new DailyChallengeService(db, _clock));
 
     private async Task<Guid> RegisterAsync(string email, string username)
     {
@@ -53,12 +57,15 @@ public sealed class RunServiceTests : IAsyncLifetime
         return registered.Response!.UserId;
     }
 
-    private async Task<Guid> StartAsync(Guid? userId = null)
+    private async Task<RunStartResponse> StartRunAsync(string? mode = null, Guid? userId = null)
     {
-        var result = await _runs.StartRunAsync(userId ?? _userId, CancellationToken.None);
+        var result = await _runs.StartRunAsync(userId ?? _userId, mode, CancellationToken.None);
         _db.ChangeTracker.Clear();
-        return result.Value!.RunSessionId;
+        return result.Value!;
     }
+
+    private async Task<Guid> StartAsync(Guid? userId = null, string? mode = null) =>
+        (await StartRunAsync(mode, userId)).RunSessionId;
 
     private Task<RunResult<RunCompleteResponse>> CompleteAsync(RunResultPayloadDto payload) =>
         _runs.CompleteRunAsync(_userId, payload, CancellationToken.None);
@@ -105,13 +112,89 @@ public sealed class RunServiceTests : IAsyncLifetime
         Assert.Equal(0, run.Score);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("standard")]
+    public async Task Start_Standard_HasNoSeed(string? mode)
+    {
+        var seedRows = await _db.DailySeeds.CountAsync();
+
+        var started = await StartRunAsync(mode);
+
+        Assert.Equal(new RunStartResponse(started.RunSessionId, "standard", null, null), started);
+        var run = await RunAsync(started.RunSessionId);
+        Assert.Equal("standard", run.Mode);
+        Assert.Null(run.DailySeedId);
+        Assert.Equal(0, run.SeedUsed);
+        Assert.Equal(seedRows, await _db.DailySeeds.CountAsync());
+    }
+
+    [Fact]
+    public async Task Start_Daily_AssignsTodaysSeed()
+    {
+        var started = await StartRunAsync("daily");
+
+        var seed = await _db.DailySeeds.AsNoTracking()
+            .SingleAsync(d => d.ChallengeDate == new DateOnly(2026, 12, 17));
+        Assert.Equal(new RunStartResponse(started.RunSessionId, "daily", 20261217, seed.Id), started);
+        var run = await RunAsync(started.RunSessionId);
+        Assert.Equal("daily", run.Mode);
+        Assert.Equal(seed.Id, run.DailySeedId);
+        Assert.Equal(20261217, run.SeedUsed);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Daily")]
+    [InlineData("endless")]
+    public async Task Start_UnknownMode_CreatesNothing(string mode)
+    {
+        var result = await _runs.StartRunAsync(_userId, mode, CancellationToken.None);
+
+        Assert.Equal(RunStatus.ValidationFailed, result.Status);
+        Assert.Equal(["mode"], result.Errors.Keys);
+        Assert.Equal(0, await _db.GameRuns.CountAsync());
+    }
+
+    [Fact]
+    public async Task Complete_DailyAfterMidnight_KeepsTheStartingDay()
+    {
+        var started = await StartRunAsync("daily");
+        _clock.Now = _clock.Now.AddMinutes(3);
+
+        var result = await CompleteAsync(Payload(started.RunSessionId));
+
+        Assert.Equal(RunStatus.Success, result.Status);
+        Assert.Equal(95, result.Value!.NewCoinBalance);
+        var run = await RunAsync(started.RunSessionId);
+        Assert.True(run.IsValidated);
+        Assert.True(run.Victory);
+        Assert.Equal(122, run.SurvivalSeconds);
+        Assert.Equal("daily", run.Mode);
+        Assert.Equal(started.DailySeedId, run.DailySeedId);
+        Assert.Equal(started.Seed, run.SeedUsed);
+    }
+
+    [Fact]
+    public async Task Complete_NewBestScore_IsJudgedWithinTheMode()
+    {
+        async Task<bool> PlayAsync(string mode, int score) =>
+            (await CompleteAsync(Payload(await StartAsync(mode: mode)) with { Score = score }))
+                .Value!.IsNewBestScore;
+
+        Assert.True(await PlayAsync("standard", 5000));
+        Assert.True(await PlayAsync("daily", 1000));
+        Assert.False(await PlayAsync("daily", 900));
+        Assert.False(await PlayAsync("standard", 4000));
+    }
+
     [Fact]
     public async Task UnknownUser_ReturnsPlayerNotFound()
     {
         var stranger = Guid.NewGuid();
         var ct = CancellationToken.None;
 
-        Assert.Equal(RunStatus.PlayerNotFound, (await _runs.StartRunAsync(stranger, ct)).Status);
+        Assert.Equal(RunStatus.PlayerNotFound, (await _runs.StartRunAsync(stranger, null, ct)).Status);
         Assert.Equal(
             RunStatus.PlayerNotFound,
             (await _runs.CompleteRunAsync(stranger, Payload(Guid.NewGuid()), ct)).Status);
@@ -280,7 +363,7 @@ public sealed class RunServiceTests : IAsyncLifetime
             .Options;
         await using var db = new ArenaPulseDbContext(options);
 
-        var result = await new RunService(db).CompleteRunAsync(_userId, Payload(id), CancellationToken.None);
+        var result = await CreateRunService(db).CompleteRunAsync(_userId, Payload(id), CancellationToken.None);
 
         Assert.Equal(RunStatus.AlreadyCompleted, result.Status);
         var profile = await ProfileAsync();
