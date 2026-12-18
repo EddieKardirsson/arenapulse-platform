@@ -251,6 +251,130 @@ public sealed class PlayerServiceTests : IAsyncLifetime
         Assert.Empty(profile.EquippedPerkCodes);
     }
 
+    [Fact]
+    public async Task Unlock_Perk_ChargesItsCostWithoutEquippingIt()
+    {
+        await SetCoinsAsync(150);
+
+        var result = await UnlockAsync(Magnet);
+
+        Assert.Equal(PlayerStatus.Success, result.Status);
+        Assert.Equal(0, result.Value!.CoinBalance);
+        Assert.True(Item(result.Value, Magnet).IsUnlocked);
+        Assert.False(Item(result.Value, Magnet).IsEquipped);
+        var profile = await ProfileAsync();
+        Assert.Empty(profile.EquippedPerkCodes);
+        Assert.Equal(Blaster, profile.EquippedWeaponCode);
+    }
+
+    [Fact]
+    public async Task Unlock_AtExactlyTheCost_LeavesZeroCoins()
+    {
+        await SetCoinsAsync(500);
+
+        var result = await UnlockAsync("weapon_nova_orb");
+
+        Assert.Equal(PlayerStatus.Success, result.Status);
+        Assert.Equal(0, result.Value!.CoinBalance);
+        Assert.True(Item(result.Value, "weapon_nova_orb").IsUnlocked);
+    }
+
+    [Fact]
+    public async Task Unlock_OneCoinShort_ChangesNothing()
+    {
+        await SetCoinsAsync(499);
+
+        var result = await UnlockAsync("weapon_nova_orb");
+
+        Assert.Equal(PlayerStatus.Rejected, result.Status);
+        Assert.Equal(499, (await ArmoryAsync()).CoinBalance);
+        Assert.Equal(1, await _db.PlayerUnlockables.CountAsync());
+    }
+
+    [Fact]
+    public async Task Unlock_Weapon_DoesNotChangeTheEquippedLoadout()
+    {
+        await SetCoinsAsync(250);
+
+        await UnlockAsync(Lance);
+
+        Assert.Equal(Blaster, (await ProfileAsync()).EquippedWeaponCode);
+    }
+
+    [Fact]
+    public async Task Equip_Perks_CanBeEquippedAndUnequippedWithoutTouchingTheWeapon()
+    {
+        await SetCoinsAsync(450);
+        await UnlockAsync(Magnet);
+        await UnlockAsync(Coil);
+
+        await EquipAsync(Magnet);
+        Assert.Equal([Magnet], (await ProfileAsync()).EquippedPerkCodes);
+
+        await EquipAsync(Coil);
+        Assert.Equal([Magnet, Coil], (await ProfileAsync()).EquippedPerkCodes);
+
+        Assert.Equal(PlayerStatus.Success, (await EquipAsync(Magnet, equip: false)).Status);
+        Assert.Equal([Coil], (await ProfileAsync()).EquippedPerkCodes);
+
+        // Unequipping a perk that is owned but not equipped is harmless.
+        Assert.Equal(PlayerStatus.Success, (await EquipAsync(Magnet, equip: false)).Status);
+        Assert.Equal(PlayerStatus.Success, (await EquipAsync(Coil, equip: false)).Status);
+
+        var profile = await ProfileAsync();
+        Assert.Empty(profile.EquippedPerkCodes);
+        Assert.Equal(Blaster, profile.EquippedWeaponCode);
+    }
+
+    [Fact]
+    public async Task Equip_Weapon_CanSwitchBackToTheStarter_AndIsIdempotent()
+    {
+        await SetCoinsAsync(250);
+        await UnlockAsync(Lance);
+        await EquipAsync(Lance);
+
+        var back = await EquipAsync(Blaster);
+        var again = await EquipAsync(Blaster);
+
+        Assert.Equal(PlayerStatus.Success, back.Status);
+        Assert.Equal(PlayerStatus.Success, again.Status);
+        var equipped = again.Value!.Items.Where(i => i.IsEquipped).Select(i => i.Code);
+        Assert.Equal([Blaster], equipped);
+        Assert.True(Item(again.Value, Lance).IsUnlocked);
+    }
+
+    [Fact]
+    public async Task Equip_UnequippingAPerkThatIsNotOwned_IsRejected()
+    {
+        var result = await EquipAsync(Magnet, equip: false);
+
+        Assert.Equal(PlayerStatus.Rejected, result.Status);
+        Assert.Equal("Item not unlocked", result.Error);
+    }
+
+    [Fact]
+    public async Task Players_DoNotAffectEachOthersCoinsOrLoadouts()
+    {
+        await SetCoinsAsync(250);
+        var other = (await new AuthService(_db, Jwt).RegisterAsync(
+            new RegisterRequest("other@example.com", "Other_02", "correct-horse-battery"),
+            CancellationToken.None)).Response!.UserId;
+        _db.ChangeTracker.Clear();
+
+        await UnlockAsync(Lance);
+        await EquipAsync(Lance);
+        var theirs = (await _players.GetArmoryAsync(other, CancellationToken.None)).Value!;
+        var theirTry = await _players.UnlockItemAsync(other, new UnlockItemRequest(Lance), CancellationToken.None);
+
+        Assert.False(Item(theirs, Lance).IsUnlocked);
+        Assert.True(Item(theirs, Blaster).IsEquipped);
+        Assert.Equal(0, theirs.CoinBalance);
+        Assert.Equal(PlayerStatus.Rejected, theirTry.Status);
+        var mine = await ProfileAsync();
+        Assert.Equal(Lance, mine.EquippedWeaponCode);
+        Assert.Equal(0, mine.CoinBalance);
+    }
+
     [Theory]
     [InlineData(JwtRegisteredClaimNames.Sub)]
     [InlineData(ClaimTypes.NameIdentifier)]

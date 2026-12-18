@@ -179,4 +179,120 @@ public sealed class AuthServiceTests : IAsyncLifetime
         Assert.Equal(AuthStatus.ValidationFailed, result.Status);
         Assert.Equal(["email", "password"], result.Errors.Keys.Order());
     }
+
+    [Theory]
+    [InlineData(243, true)]
+    [InlineData(244, false)]
+    public async Task Register_EmailLengthBoundary_Is255Characters(int localPartLength, bool accepted)
+    {
+        var email = new string('a', localPartLength) + "@example.com";
+        Assert.Equal(255 + (accepted ? 0 : 1), email.Length);
+
+        var result = await RegisterAsync(email: email);
+
+        Assert.Equal(accepted ? AuthStatus.Success : AuthStatus.ValidationFailed, result.Status);
+        if (!accepted)
+            Assert.Equal("email", Assert.Single(result.Errors).Key);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("a-b_C9")]
+    [InlineData("uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu")]
+    public async Task Register_ValidUsername_IsAccepted(string username)
+    {
+        var result = await RegisterAsync(username: username);
+
+        Assert.Equal(AuthStatus.Success, result.Status);
+        Assert.Equal(username, result.Response!.Username);
+    }
+
+    [Theory]
+    [InlineData("uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu")]
+    [InlineData("two words")]
+    [InlineData("bad.name")]
+    [InlineData("émile")]
+    [InlineData("   ")]
+    public async Task Register_InvalidUsername_IsRejected(string username)
+    {
+        var result = await RegisterAsync(username: username);
+
+        Assert.Equal(AuthStatus.ValidationFailed, result.Status);
+        Assert.Equal("username", Assert.Single(result.Errors).Key);
+    }
+
+    [Fact]
+    public async Task Register_PasswordLengthBoundary_IsEightCharacters()
+    {
+        Assert.Equal(AuthStatus.ValidationFailed, (await RegisterAsync(password: "1234567")).Status);
+        Assert.Equal(AuthStatus.Success, (await RegisterAsync(password: "12345678")).Status);
+    }
+
+    [Theory]
+    [InlineData("a", 72, true)]
+    [InlineData("a", 73, false)]
+    [InlineData("é", 36, true)]
+    [InlineData("é", 37, false)]
+    public async Task Register_PasswordByteLimit_CountsBytesNotCharacters(string unit, int repeat, bool accepted)
+    {
+        var result = await RegisterAsync(password: string.Concat(Enumerable.Repeat(unit, repeat)));
+
+        Assert.Equal(accepted ? AuthStatus.Success : AuthStatus.ValidationFailed, result.Status);
+        if (!accepted)
+            Assert.Equal("password", Assert.Single(result.Errors).Key);
+    }
+
+    [Fact]
+    public async Task Register_ConflictOnBothFields_ReportsBoth()
+    {
+        await RegisterAsync();
+
+        var result = await RegisterAsync("PILOT@example.com", "PILOT_01");
+
+        Assert.Equal(AuthStatus.Conflict, result.Status);
+        Assert.Equal(["email", "username"], result.Errors.Keys.Order());
+    }
+
+    [Fact]
+    public async Task Login_UsesEveryByteOfALongestAllowedPassword()
+    {
+        var longest = new string('p', 72);
+        await RegisterAsync(password: longest);
+
+        Assert.Equal(AuthStatus.Success, (await LoginAsync("pilot@example.com", longest)).Status);
+        // BCrypt would ignore anything past byte 72, so a longer password must not match by truncation.
+        Assert.Equal(AuthStatus.InvalidCredentials, (await LoginAsync("pilot@example.com", longest + "x")).Status);
+        Assert.Equal(
+            AuthStatus.InvalidCredentials,
+            (await LoginAsync("pilot@example.com", new string('p', 71) + "q")).Status);
+    }
+
+    [Fact]
+    public async Task Token_ExpiresAfterTheConfiguredLifetime()
+    {
+        var before = DateTime.UtcNow;
+        var response = (await RegisterAsync()).Response!;
+        var after = DateTime.UtcNow;
+
+        var lifetime = TimeSpan.FromMinutes(Jwt.ExpiresInMinutes);
+        Assert.InRange(response.ExpiresAtUtc, before + lifetime, after + lifetime);
+
+        var jwt = new JsonWebTokenHandler().ReadJsonWebToken(response.Token);
+        Assert.InRange((jwt.ValidTo - response.ExpiresAtUtc).TotalSeconds, -1, 1);
+    }
+
+    [Fact]
+    public async Task Login_IssuesATokenForTheSameAccountAsRegistration()
+    {
+        var registered = (await RegisterAsync()).Response!;
+
+        var login = (await LoginAsync("pilot@example.com", Password)).Response!;
+
+        var handler = new JsonWebTokenHandler();
+        Assert.Equal(
+            handler.ReadJsonWebToken(registered.Token).Subject,
+            handler.ReadJsonWebToken(login.Token).Subject);
+        var validation = await handler.ValidateTokenAsync(login.Token, Jwt.CreateValidationParameters());
+        Assert.True(validation.IsValid, validation.Exception?.Message);
+    }
 }

@@ -1,3 +1,5 @@
+using ArenaPulse.Api.Common;
+using ArenaPulse.Api.Contracts;
 using ArenaPulse.Api.Data;
 using ArenaPulse.Api.Data.Entities;
 using ArenaPulse.Api.Services;
@@ -106,5 +108,47 @@ public sealed class DailyChallengeTests : IAsyncLifetime
             await other.SaveChangesAsync(cancellationToken);
             return result;
         }
+    }
+
+    [Fact]
+    public async Task Rollover_ARunStartedOnDayOneIsListedOnDayOnesBoardOnly()
+    {
+        await DatabaseSeeder.SeedAsync(_db, CancellationToken.None);
+        var userId = (await new AuthService(_db, new JwtOptions
+        {
+            Issuer = "ArenaPulse.Api",
+            Audience = "ArenaPulse.Web",
+            Key = "unit-test-signing-key-0123456789-abcdef",
+            ExpiresInMinutes = 60,
+        }).RegisterAsync(
+            new RegisterRequest("pilot@example.com", "Pilot_01", "correct-horse-battery"),
+            CancellationToken.None)).Response!.UserId;
+        _db.ChangeTracker.Clear();
+
+        var ct = CancellationToken.None;
+        var runs = new RunService(_db, _challenges);
+        var board = new LeaderboardService(_db, _challenges);
+        RunResultPayloadDto Payload(Guid id, int score) =>
+            new(id, true, 100, 10, 5, score, 3, "weapon_pulse_blaster", DateTimeOffset.UtcNow);
+
+        // Started at 23:59 on day one, finished after midnight.
+        var first = (await runs.StartRunAsync(userId, "daily", ct)).Value!;
+        _clock.Now = new DateTimeOffset(2026, 12, 18, 0, 2, 0, TimeSpan.Zero);
+        Assert.Equal(RunStatus.Success, (await runs.CompleteRunAsync(userId, Payload(first.RunSessionId, 1_000), ct)).Status);
+
+        var second = (await runs.StartRunAsync(userId, "daily", ct)).Value!;
+        Assert.Equal(RunStatus.Success, (await runs.CompleteRunAsync(userId, Payload(second.RunSessionId, 2_000), ct)).Status);
+
+        var dayOne = await board.GetLeaderboardAsync(10, "daily", Day, ct);
+        var dayTwo = await board.GetLeaderboardAsync(10, "daily", Day.AddDays(1), ct);
+        var today = await board.GetLeaderboardAsync(10, "daily", null, ct);
+
+        Assert.Equal(20261217, dayOne.Seed);
+        Assert.Equal(first.RunSessionId, Assert.Single(dayOne.Entries).RunId);
+        Assert.Equal(20261218, dayTwo.Seed);
+        Assert.Equal(second.RunSessionId, Assert.Single(dayTwo.Entries).RunId);
+        // With no date, the board follows the clock onto day two.
+        Assert.Equal(Day.AddDays(1), today.Date);
+        Assert.Equal(second.RunSessionId, Assert.Single(today.Entries).RunId);
     }
 }
