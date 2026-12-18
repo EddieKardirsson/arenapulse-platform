@@ -103,6 +103,7 @@ node_modules/
 .swc/
 dist/
 .vercel/
+.vitest/
 *.tsbuildinfo
 next-env.d.ts
 coverage/
